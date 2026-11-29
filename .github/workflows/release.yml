@@ -1,6 +1,6 @@
 name: Release
 
-# Só roda manualmente: Actions → Release → Run workflow.
+# Só roda manualmente: Actions -> Release -> Run workflow.
 # Antes, atualize `version` no Cargo.toml e a seção correspondente do CHANGELOG.md.
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ on:
         default: rascunho
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,19 +24,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  # Validação em segundos antes de alocar runners de compilação.
+  validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-
-      # Validação primeiro: falhar aqui custa segundos, não a instalação e a
-      # compilação inteiras.
       - name: Versão e changelog
         id: version
         run: |
+          set -eu
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
           if [ -z "$version" ]; then
             echo "::error::Cargo.toml não tem uma linha version."
@@ -55,36 +57,54 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Dependências
-        run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
-            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+  # Roda em paralelo com build, compartilhando o cache de debug do CI.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: validate
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
       - uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: rustfmt, clippy
-      # Mesma chave do CI: a release reaproveita o cache de release já quente.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: linux-x86_64-ubuntu24-release
-
+          shared-key: ubuntu24-mold-debug
       - name: Verificações
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
+  # Roda em paralelo com verify, compartilhando o cache de release do CI.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: validate
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ubuntu24-mold-release
       - name: Compilar e empacotar
         run: |
           cargo build --locked --release
           sh scripts/package-release.sh
-
-      # O tarball e o instalador são testados antes de publicar qualquer coisa.
       - name: Verificar pacote
         run: |
           set -eu
-          archive="pacmanager-${{ steps.version.outputs.tag }}-linux-x86_64"
+          archive="pacmanager-${{ needs.validate.outputs.tag }}-linux-x86_64"
           (cd target/dist && sha256sum --check SHA256SUMS)
           tmp=$(mktemp -d)
           tar -xzf "target/dist/$archive.tar.gz" -C "$tmp"
@@ -96,14 +116,36 @@ jobs:
           test -f "$tmp/home/.local/share/icons/hicolor/256x256/apps/pacmanager.png"
           grep -q 'Exec="' "$tmp/home/.local/share/applications/pacmanager.desktop"
           rm -rf "$tmp"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: |
+            target/dist/pacmanager-*.tar.gz
+            target/dist/SHA256SUMS
+          retention-days: 1
 
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [validate, verify, build]
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+      MODE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
       - name: Criar release
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          MODE: ${{ inputs.release }}
         run: |
+          set -eu
           archive="pacmanager-$TAG-linux-x86_64"
+          awk -v v="$VERSION" '/^## / { found = ($2 == v); next } found' CHANGELOG.md > changes.md
           {
             cat changes.md
             cat <<EOF
@@ -136,6 +178,6 @@ jobs:
           fi
           draft=()
           if [ "$MODE" = rascunho ]; then draft=(--draft); fi
-          url=$(gh release create "$TAG" "target/dist/$archive.tar.gz" target/dist/SHA256SUMS \
+          url=$(gh release create "$TAG" "dist/$archive.tar.gz" dist/SHA256SUMS \
             "${draft[@]}" --target "$GITHUB_SHA" --title "PacManager $TAG" --notes-file notes.md)
           echo "Release $TAG criada ($MODE): $url" >> "$GITHUB_STEP_SUMMARY"
