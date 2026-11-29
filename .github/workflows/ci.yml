@@ -7,18 +7,88 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
+# Um push novo no mesmo branch cancela o CI antigo, exceto na main.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  check:
-    runs-on: ubuntu-latest
+  # Formatação e sintaxe dos scripts: sem compilar, feedback em segundos.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev
       - uses: dtolnay/rust-toolchain@1.98.0
         with:
-          components: rustfmt, clippy
+          components: rustfmt
+      - name: Formatação
+        run: cargo fmt --check
+      - name: Sintaxe dos scripts
+        run: sh -n install.sh scripts/package-release.sh && bash -n scripts/demo-shot.sh scripts/headless.sh
+      - name: Sintaxe do Python
+        run: python3 -m py_compile scripts/test-wayland-focus.py
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependências de compilação
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo build --locked --release
+        with:
+          shared-key: linux-x86_64-ubuntu24
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Testes
+        run: cargo test --locked
+
+  # A compilação de release e o empacotamento só importam na main e nos PRs.
+  # Assim um push em branch de trabalho não paga esse custo.
+  release-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [lint, test]
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependências de compilação
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-x86_64-ubuntu24-release
+      - name: Compilar
+        run: cargo build --locked --release
+      - name: Empacotar
+        run: sh scripts/package-release.sh
+      - name: Verificar pacote
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          archive="pacmanager-v$version-linux-x86_64"
+          (cd target/dist && sha256sum --check SHA256SUMS)
+          tmp=$(mktemp -d)
+          tar -xzf "target/dist/$archive.tar.gz" -C "$tmp"
+          "$tmp/$archive/pacmanager" --help >/dev/null
+          HOME="$tmp/home" XDG_DATA_HOME="$tmp/home/.local/share" "$tmp/$archive/install.sh"
+          test -f "$tmp/home/.local/bin/pacmanager"
+          test -f "$tmp/home/.local/share/applications/pacmanager.desktop"
+          test -f "$tmp/home/.local/share/icons/hicolor/256x256/apps/pacmanager.png"
+          grep -q 'Exec="' "$tmp/home/.local/share/applications/pacmanager.desktop"
+          rm -rf "$tmp"

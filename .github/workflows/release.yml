@@ -16,6 +16,9 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 concurrency:
   group: release
   cancel-in-progress: false
@@ -29,10 +32,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Validação primeiro: falhar aqui custa segundos, não a instalação e a
+      # compilação inteiras.
       - name: Versão e changelog
         id: version
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::Cargo.toml não tem uma linha version."
+            exit 1
+          fi
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "::error::A versão $version já existe. Atualize version no Cargo.toml e o CHANGELOG.md."
@@ -47,23 +56,46 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Dependências
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
       - uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: rustfmt, clippy
+      # Mesma chave do CI: a release reaproveita o cache de release já quente.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-x86_64-ubuntu24-release
 
       - name: Verificações
         run: |
           cargo fmt --check
-          cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
 
       - name: Compilar e empacotar
         run: |
           cargo build --locked --release
           sh scripts/package-release.sh
+
+      # O tarball e o instalador são testados antes de publicar qualquer coisa.
+      - name: Verificar pacote
+        run: |
+          set -eu
+          archive="pacmanager-${{ steps.version.outputs.tag }}-linux-x86_64"
           (cd target/dist && sha256sum --check SHA256SUMS)
+          tmp=$(mktemp -d)
+          tar -xzf "target/dist/$archive.tar.gz" -C "$tmp"
+          "$tmp/$archive/pacmanager" --help >/dev/null
+          HOME="$tmp/home" XDG_DATA_HOME="$tmp/home/.local/share" "$tmp/$archive/install.sh"
+          test -f "$tmp/home/.local/bin/pacmanager"
+          test -f "$tmp/home/.local/share/applications/pacmanager.desktop"
+          test -f "$tmp/home/.local/share/icons/hicolor/scalable/apps/pacmanager.svg"
+          test -f "$tmp/home/.local/share/icons/hicolor/256x256/apps/pacmanager.png"
+          grep -q 'Exec="' "$tmp/home/.local/share/applications/pacmanager.desktop"
+          rm -rf "$tmp"
 
       - name: Criar release
         env:
@@ -89,11 +121,21 @@ jobs:
 
           Execute como seu usuário normal. O instalador usa Python 3 e atualiza os arquivos de uma instalação anterior, incluindo o ícone. Para experimentar a interface, execute \`~/.local/bin/pacmanager --demo\`.
 
-          Binário para Linux x86_64 com glibc, compilado pelo GitHub Actions no Ubuntu 24.04. Os requisitos de pacman, OpenGL, terminal e yay para o AUR estão no [README](https://github.com/${{ github.repository }}#readme).
+          ### Requisitos
+
+          - pacman, um terminal e uma sessão gráfica com OpenGL.
+          - \`yay\` ou \`paru\` para instalar, remover e atualizar pacotes do AUR. Sem eles o PacManager continua funcionando com os repositórios oficiais.
+          - Opcional: \`checkupdates\`, do pacote \`pacman-contrib\`, para consultar atualizações sem sincronizar o banco do pacman.
+
+          Binário para Linux x86_64 com glibc, compilado pelo GitHub Actions no Ubuntu 24.04. Os detalhes estão no [README](https://github.com/${{ github.repository }}#readme).
           EOF
           } > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::notes.md ficou vazio."
+            exit 1
+          fi
           draft=()
           if [ "$MODE" = rascunho ]; then draft=(--draft); fi
-          gh release create "$TAG" "target/dist/$archive.tar.gz" target/dist/SHA256SUMS \
-            "${draft[@]}" --target "$GITHUB_SHA" --title "PacManager $TAG" --notes-file notes.md
-          echo "Release $TAG criada ($MODE)." >> "$GITHUB_STEP_SUMMARY"
+          url=$(gh release create "$TAG" "target/dist/$archive.tar.gz" target/dist/SHA256SUMS \
+            "${draft[@]}" --target "$GITHUB_SHA" --title "PacManager $TAG" --notes-file notes.md)
+          echo "Release $TAG criada ($MODE): $url" >> "$GITHUB_STEP_SUMMARY"
