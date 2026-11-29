@@ -156,6 +156,8 @@ strings! {
     aur_warning_notice => "Pacote da comunidade AUR, sem revisão oficial. Revise os arquivos de construção no terminal.", "Community AUR package, without official review. Review the build files in the terminal.";
     aur_out_of_date_warning => "Este pacote está sinalizado como desatualizado no AUR.", "This package is flagged as out of date on the AUR.";
     aur_orphan_warning => "Este pacote está órfão no AUR, sem mantenedor.", "This package is orphaned on the AUR, with no maintainer.";
+    aur_tag_out_of_date => "Desatualizado", "Out of date";
+    aur_tag_orphan => "Órfão", "Orphaned";
     aur_view_page => "Ver página no AUR", "View AUR page";
     aur_view_pkgbuild => "Ver PKGBUILD", "View PKGBUILD";
     aur_votes => "Votos", "Votes";

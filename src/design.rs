@@ -373,6 +373,143 @@ pub fn pill_tone(
     .inner
 }
 
+/// Botão em cápsula com estado ativo/selecionado, na mesma altura de `pill_tone`.
+pub fn pill_toggle(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    active: bool,
+    min_width: f32,
+) -> Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let colors = palette(ui.ctx());
+        let font = bold_font(12.0);
+        let galley_width = ui
+            .painter()
+            .layout_no_wrap(label.into(), font.clone(), colors.blue)
+            .size()
+            .x;
+        let width = min_width.max(galley_width + 32.0);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+        let (rest, hover) = if active {
+            (
+                colors.accent_soft,
+                colors.accent_soft.lerp_to_gamma(colors.blue, 0.16),
+            )
+        } else {
+            (colors.control, colors.accent_soft)
+        };
+        let fill = if !enabled {
+            colors.control
+        } else if response.is_pointer_button_down_on() {
+            colors.nav_selected
+        } else {
+            hover_mix(ui, response.id, response.hovered(), rest, hover)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 14, fill);
+        if active && enabled {
+            painter.rect_stroke(
+                rect,
+                14,
+                Stroke::new(1.0, colors.blue.gamma_multiply(0.35)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if enabled {
+            colors.blue
+        } else {
+            colors.secondary
+        };
+        let galley = painter.layout_no_wrap(label.into(), font, color);
+        painter
+            .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
+            .galley(rect.center() - galley.size() * 0.5, galley, color);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
+        });
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
+}
+
+/// Botão discreto para ações secundárias em cartões e rodapés.
+pub fn subtle_button(ui: &mut egui::Ui, label: &str, accent: bool) -> Response {
+    let colors = palette(ui.ctx());
+    let font = bold_font(12.0);
+    let galley_width = ui
+        .painter()
+        .layout_no_wrap(label.into(), font.clone(), colors.secondary)
+        .size()
+        .x;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(galley_width + 18.0, 24.0), egui::Sense::click());
+    let hover_bg = if accent {
+        colors.accent_soft
+    } else {
+        colors.nav_hover
+    };
+    let fill = if response.is_pointer_button_down_on() {
+        colors.nav_selected
+    } else {
+        hover_mix(
+            ui,
+            response.id,
+            response.hovered(),
+            Color32::TRANSPARENT,
+            hover_bg,
+        )
+    };
+    ui.painter().rect_filled(rect, 12, fill);
+    let text_color = if accent {
+        colors.blue
+    } else if response.hovered() {
+        colors.text
+    } else {
+        colors.secondary
+    };
+    let galley = ui.painter().layout_no_wrap(label.into(), font, text_color);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Botão circular compacto com ícone de remoção (`×`).
+pub fn remove_icon_button(ui: &mut egui::Ui, tooltip: &str) -> Response {
+    let colors = palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        colors.error_soft
+    } else {
+        hover_mix(
+            ui,
+            response.id,
+            response.hovered(),
+            Color32::TRANSPARENT,
+            colors.error_soft,
+        )
+    };
+    ui.painter().rect_filled(rect, 12, fill);
+    let color = if response.hovered() {
+        colors.error
+    } else {
+        colors.secondary
+    };
+    let r = 4.0;
+    let c = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    ui.painter()
+        .line_segment([c + egui::vec2(-r, -r), c + egui::vec2(r, r)], stroke);
+    ui.painter()
+        .line_segment([c + egui::vec2(-r, r), c + egui::vec2(r, -r)], stroke);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    response
+        .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Cápsula compacta para ações secundárias dentro de uma linha de conteúdo.
 pub fn small_pill(ui: &mut egui::Ui, label: &str, enabled: bool, active: bool) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
@@ -546,9 +683,12 @@ pub fn switch_row(ui: &mut egui::Ui, on: &mut bool, title: &str, detail: &str) -
 pub fn checkbox_row(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Response {
     let colors = palette(ui.ctx());
     let font = egui::FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(label.into(), font, colors.text);
+    let wrap_width = (ui.available_width() - 28.0).max(80.0);
+    let galley = ui
+        .painter()
+        .layout(label.into(), font, colors.text, wrap_width);
     let (rect, mut response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), (galley.size().y + 8.0).max(24.0)),
+        egui::vec2(ui.available_width(), (galley.size().y + 10.0).max(26.0)),
         egui::Sense::click(),
     );
     if response.clicked() {
@@ -565,8 +705,14 @@ pub fn checkbox_row(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Respo
     let t = ui
         .ctx()
         .animate_bool_with_time(response.id.with("checked"), *checked, 0.12);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && ui.is_enabled(),
+        0.12,
+    );
     let fill = colors.control.lerp_to_gamma(colors.blue, t);
-    let border = colors.separator.lerp_to_gamma(colors.blue, t);
+    let rest_border = colors.separator.lerp_to_gamma(colors.blue, hover * 0.6);
+    let border = rest_border.lerp_to_gamma(colors.blue, t);
     ui.painter().rect_filled(box_rect, 5, fill);
     ui.painter().rect_stroke(
         box_rect,
@@ -764,20 +910,87 @@ fn notice_tone(colors: &Palette, kind: Notice) -> (Color32, Color32) {
 
 /// Etiqueta compacta para estados e ações, menor que um aviso.
 pub fn tag(ui: &mut egui::Ui, text: &str, kind: Notice) -> Response {
+    tag_impl(ui, text, kind, false, 0.0)
+}
+
+/// Etiqueta com borda sutil para se destacar dentro de avisos com fundo colorido.
+pub fn outlined_tag(ui: &mut egui::Ui, text: &str, kind: Notice) -> Response {
+    tag_impl(ui, text, kind, true, 0.0)
+}
+
+/// Etiqueta de largura mínima fixa para alinhar colunas de tabelas e histórico.
+pub fn aligned_tag(ui: &mut egui::Ui, text: &str, kind: Notice, min_width: f32) -> Response {
+    tag_impl(ui, text, kind, false, min_width)
+}
+
+fn tag_impl(
+    ui: &mut egui::Ui,
+    text: &str,
+    kind: Notice,
+    outlined: bool,
+    min_width: f32,
+) -> Response {
     let colors = palette(ui.ctx());
     let (fill, accent) = notice_tone(&colors, kind);
     let font = bold_font(10.0);
     let galley = ui.painter().layout_no_wrap(text.into(), font, accent);
-    let size = egui::vec2((galley.size().x + 16.0).max(24.0), 20.0);
+    let size = egui::vec2((galley.size().x + 16.0).max(24.0).max(min_width), 20.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().rect_filled(rect, 10, fill);
+    let bg = if outlined {
+        fill.lerp_to_gamma(accent, 0.1)
+    } else {
+        fill
+    };
+    ui.painter().rect_filled(rect, 10, bg);
+    if outlined {
+        ui.painter().rect_stroke(
+            rect,
+            10,
+            Stroke::new(1.0, accent.gamma_multiply(0.45)),
+            egui::StrokeKind::Inside,
+        );
+    }
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, accent);
     response
 }
 
-/// Aviso em faixa colorida com ícone circular.
+/// Ficha neutra para nomes de pacotes em listas de dependências.
+pub fn neutral_chip(ui: &mut egui::Ui, text: &str, muted: bool) -> Response {
+    let colors = palette(ui.ctx());
+    let font = egui::FontId::proportional(if muted { 11.5 } else { 12.0 });
+    let text_color = if muted { colors.secondary } else { colors.text };
+    let galley = ui.painter().layout_no_wrap(text.into(), font, text_color);
+    let pad_x = if muted { 16.0 } else { 20.0 };
+    let height = if muted { 22.0 } else { 24.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + pad_x, height),
+        egui::Sense::hover(),
+    );
+    let fill = if muted { colors.card } else { colors.control };
+    let stroke = if muted {
+        colors.separator.gamma_multiply(0.75)
+    } else {
+        colors.separator
+    };
+    ui.painter().rect_filled(rect, 6, fill);
+    ui.painter()
+        .rect_stroke(rect, 6, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    response
+}
+
+/// Aviso em faixa colorida com ícone circular e conteúdo simples.
 pub fn callout(ui: &mut egui::Ui, kind: Notice, text: &str) -> Response {
+    let colors = palette(ui.ctx());
+    callout_with(ui, kind, |ui| {
+        ui.add(egui::Label::new(RichText::new(text).size(13.0).color(colors.text)).wrap());
+    })
+}
+
+/// Aviso em faixa colorida com ícone circular alinhado ao topo e corpo livre.
+pub fn callout_with(ui: &mut egui::Ui, kind: Notice, body: impl FnOnce(&mut egui::Ui)) -> Response {
     let colors = palette(ui.ctx());
     let (fill, accent) = notice_tone(&colors, kind);
     let glyph = match kind {
@@ -786,11 +999,12 @@ pub fn callout(ui: &mut egui::Ui, kind: Notice, text: &str) -> Response {
     };
     egui::Frame::new()
         .fill(fill)
+        .stroke(Stroke::new(1.0, accent.gamma_multiply(0.22)))
         .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(14, 10))
+        .inner_margin(egui::Margin::symmetric(14, 11))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 9.0, accent);
@@ -805,7 +1019,10 @@ pub fn callout(ui: &mut egui::Ui, kind: Notice, text: &str) -> Response {
                         Color32::WHITE
                     },
                 );
-                ui.add(egui::Label::new(RichText::new(text).size(13.0).color(colors.text)).wrap());
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    body(ui);
+                });
             });
         })
         .response
@@ -1682,5 +1899,61 @@ mod tests {
                 ui, active, "Filtros"
             )));
         }
+    }
+
+    #[test]
+    fn pill_toggle_matches_pill_height_and_respects_enabled_state() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut rect = Rect::NOTHING;
+        let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+            rect = pill_toggle(ui, "Na fila", true, true, 0.0).rect;
+        });
+        initial.textures_delta.clear();
+        assert_eq!(rect.height(), 28.0);
+        assert!(click_first(&ctx, |ui| pill_toggle(
+            ui, "Na fila", true, false, 0.0
+        )));
+        assert!(!click_first(&ctx, |ui| pill_toggle(
+            ui, "Na fila", false, false, 0.0
+        )));
+    }
+
+    #[test]
+    fn subtle_and_remove_buttons_are_clickable_and_compact() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert!(click_first(&ctx, |ui| subtle_button(
+            ui,
+            "Dispensar",
+            false
+        )));
+        assert!(click_first(&ctx, |ui| subtle_button(ui, "Ver todas", true)));
+        assert!(click_first(&ctx, |ui| remove_icon_button(
+            ui,
+            "Remover da fila"
+        )));
+    }
+
+    #[test]
+    fn aligned_and_outlined_tags_and_neutral_chips_keep_non_click_geometry() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let aligned = aligned_tag(ui, "pacnew", Notice::Warning, 68.0);
+            assert!(aligned.rect.width() >= 68.0);
+            assert_eq!(aligned.rect.height(), 20.0);
+            assert!(!aligned.sense.senses_click());
+            let outlined = outlined_tag(ui, "Órfão", Notice::Warning);
+            assert_eq!(outlined.rect.height(), 20.0);
+            assert!(!outlined.sense.senses_click());
+            let chip_req = neutral_chip(ui, "darktable", false);
+            assert_eq!(chip_req.rect.height(), 24.0);
+            assert!(!chip_req.sense.senses_click());
+            let chip_dep = neutral_chip(ui, "glibc", true);
+            assert_eq!(chip_dep.rect.height(), 22.0);
+            assert!(!chip_dep.sense.senses_click());
+        });
+        initial.textures_delta.clear();
     }
 }
