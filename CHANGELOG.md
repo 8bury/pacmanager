@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 · 2026-11-29
+
+- Notícias do Arch Linux na aba Atualizações, com destaque para os avisos publicados depois da última atualização registrada no `/var/log/pacman.log`.
+- Atualizações oficiais consultadas com `checkupdates`, sem sudo e sem sincronizar os bancos locais. Quando a ferramenta não está disponível, a consulta usa `pacman -Qu` sobre os bancos locais, e sincronizar os repositórios continua disponível com `pacman -Sy`.
+- Página do aplicativo mais completa, carregando sob demanda tamanho de download e de instalação, licença, mantenedor, site oficial, dependências, dependências opcionais instaláveis, dependências reversas em "Necessário para", descrição longa e capturas de tela PNG do AppStream. Aplicativos instalados ganham o botão Abrir.
+- Contexto de segurança para pacotes do AUR: avisos de pacote desatualizado ou órfão, votos, popularidade, data da última atualização e links diretos para a página no AUR e para o PKGBUILD.
+- Suporte ao `paru` além do `yay`, com detecção de `$TERMINAL` e de mais terminais (`ghostty`, `wezterm`, `konsole`, `xfce4-terminal`). A escolha fica no menu de Preferências e é salva em `~/.config/pacmanager/config.json`.
+- Opção de remoção limpa (`pacman -Rs`) na confirmação de remoção e fila de ações para executar várias instalações e remoções em uma única janela de terminal.
+- Nova aba Manutenção, com pacotes órfãos, uso e limpeza do cache do pacman e do AUR (`paccache -r` e `pacman -Sc`), arquivos `.pacnew` e `.pacsave` e histórico do `pacman.log` agrupado por data.
+- Interface em português e inglês, seguindo o idioma do sistema, com seletor nas Preferências e a opção `--lang`.
+- Pipeline de CI/CD com jobs paralelos, validação do pacote de release e teste do instalador antes de publicar.
+
 ## 0.2.2 · 2026-11-16
 
 - O Explorar abre em cerca de 1 segundo, em vez de 15: o catálogo não passa mais pela ordenação da busca, que era refeita a cada comparação.

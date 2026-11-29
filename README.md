@@ -19,14 +19,17 @@ Encontre aplicativos, consulte os pacotes instalados e acompanhe as atualizaçõ
 ## O que você pode fazer
 
 - Explorar aplicativos por categoria e popularidade, com metadados do AppStream e pkgstats.
-- Buscar pacotes oficiais e incluir resultados do AUR.
+- Buscar pacotes oficiais e incluir resultados do AUR, que também entram na ordenação por relevância.
 - Ver aplicativos instalados, com a opção de mostrar bibliotecas e componentes do sistema.
-- Abrir os detalhes de um aplicativo e consultar versão, origem e sugestões relacionadas.
-- Instalar, remover e atualizar pacotes pelo terminal, com os prompts do pacman e yay.
-- Alternar entre os temas claro, escuro e do sistema. A preferência fica salva.
+- Abrir a página de um aplicativo com tamanhos de download e instalação, licença, mantenedor, site oficial, dependências, dependências reversas, capturas de tela do AppStream e o botão Abrir nos aplicativos instalados.
+- Consultar atualizações com `checkupdates`, sem sudo, e ler as notícias do Arch publicadas depois da última atualização do sistema.
+- Avaliar pacotes do AUR com avisos de pacote desatualizado ou órfão, votos, popularidade, última atualização e links para a página no AUR e o PKGBUILD.
+- Instalar, remover e atualizar pacotes pelo terminal, com remoção limpa (`pacman -Rs`) e uma fila que reúne várias ações em uma única janela.
+- Cuidar da manutenção do sistema em uma aba própria: pacotes órfãos, cache do pacman e do AUR, arquivos `.pacnew` e `.pacsave` e o histórico do `pacman.log`.
+- Alternar entre os temas claro, escuro e do sistema e entre português e inglês. As preferências ficam salvas.
 - Experimentar a interface no modo de demonstração, sem alterar pacotes.
 
-A interface usa egui/eframe com OpenGL e funciona em sessões Wayland e X11. A versão atual é `0.1.1`.
+A interface usa egui/eframe com OpenGL e funciona em sessões Wayland e X11. A versão atual é `0.3.0`.
 
 ## Screenshots
 
@@ -56,19 +59,22 @@ As capturas desta seção usam o modo de demonstração, com dados fictícios. O
 - Arch Linux ou uma distribuição baseada em Arch, com `pacman`.
 - Sessão gráfica Wayland ou X11 com suporte a OpenGL.
 - `sudo` configurado para as operações dos repositórios oficiais.
-- Um terminal compatível: `kitty`, `foot`, `xterm`, `alacritty` ou `gnome-terminal`.
-- `yay`, caso você queira instalar, remover ou atualizar pacotes do AUR.
+- Um terminal compatível. O PacManager respeita `$TERMINAL` e procura, nesta ordem, por `kitty`, `foot`, `ghostty`, `wezterm`, `alacritty`, `konsole`, `xfce4-terminal`, `gnome-terminal` e `xterm`.
+- `yay` ou `paru`, caso você queira instalar, remover ou atualizar pacotes do AUR. As Preferências permitem escolher qual usar.
+- `pacman-contrib` é opcional: fornece `checkupdates`, usado para consultar atualizações sem sudo, e `paccache`, usado na limpeza do cache.
+- `xdg-utils` é opcional: fornece `xdg-open`, usado nos links do AUR, do site oficial e das notícias.
+- Para as notícias do Arch, o acesso à rede é opcional. Sem ele, o PacManager usa o cache local e informa o problema.
 
 Execute o PacManager como seu usuário normal. Ele abre um terminal quando precisa autenticar ou confirmar uma operação.
 
 ### Binário da release
 
-Baixe `pacmanager-v0.1.1-linux-x86_64.tar.gz` e `SHA256SUMS` na [página da release](https://github.com/8bury/pacmanager/releases/tag/v0.1.1). Na pasta dos downloads:
+Baixe `pacmanager-v0.3.0-linux-x86_64.tar.gz` e `SHA256SUMS` na [página da release](https://github.com/8bury/pacmanager/releases/tag/v0.3.0). Na pasta dos downloads:
 
 ```sh
 sha256sum --check SHA256SUMS
-tar -xzf pacmanager-v0.1.1-linux-x86_64.tar.gz
-cd pacmanager-v0.1.1-linux-x86_64
+tar -xzf pacmanager-v0.3.0-linux-x86_64.tar.gz
+cd pacmanager-v0.3.0-linux-x86_64
 ./install.sh
 ```
 
@@ -94,8 +100,10 @@ Para instalar o binário compilado e seu ícone no menu do desktop, execute `./i
 ```sh
 pacmanager --demo
 pacmanager --demo --theme dark
+pacmanager --demo --lang en
 pacmanager --demo --demo-app firefox
 pacmanager --demo --demo-tab updates
+pacmanager --demo --demo-tab maintenance
 pacmanager --demo --demo-search editor
 pacmanager --demo --demo-app gimp --demo-confirm
 ```
@@ -108,13 +116,15 @@ Ao executar pelo Cargo, passe os argumentos depois de `--`:
 cargo run --release -- --demo --theme dark
 ```
 
-Use `--theme light`, `--theme dark` ou `--theme system` para escolher a aparência apenas naquela execução. `--help` mostra as opções disponíveis.
+Use `--theme light`, `--theme dark` ou `--theme system` para escolher a aparência apenas naquela execução, e `--lang pt`, `--lang en` ou `--lang system` para o idioma. As duas opções ficam salvas quando escolhidas em Preferências na barra lateral; na linha de comando valem apenas para aquela execução. `--help` mostra as opções disponíveis.
 
 ## Como as operações funcionam
 
-As consultas rodam em segundo plano. Instalações, remoções e atualizações abrem um terminal para você conferir o comando, autenticar e confirmar as mudanças. O PacManager não armazena senhas nem responde aos prompts automaticamente.
+As consultas rodam em segundo plano. Instalações, remoções e atualizações abrem um terminal para você conferir o comando, autenticar e confirmar as mudanças. O PacManager não armazena senhas nem responde aos prompts automaticamente. As ações marcadas na fila rodam em sequência, em uma única janela de terminal.
 
-Prefira **Atualizar sistema completo** para manter o sistema sincronizado. Atualizações individuais usam as bases locais, sem sincronizá-las isoladamente. Consulte o [guia de uso](docs/usage.md) para os comandos executados, as limitações e os detalhes do catálogo e cache.
+A lista de atualizações usa `checkupdates` quando ele está instalado, sem sudo e sem tocar nas bases locais; sem `pacman-contrib`, ela lê as bases locais com `pacman -Qu`. A aba Atualizações também mostra as notícias do Arch publicadas depois da última atualização registrada no `/var/log/pacman.log`.
+
+Prefira **Atualizar sistema completo** para manter o sistema sincronizado. As atualizações individuais usam as bases locais, sem sincronizá-las. Consulte o [guia de uso](docs/usage.md) para os comandos executados, as limitações e os detalhes do catálogo e cache.
 
 ## Desenvolvimento
 
@@ -151,12 +161,17 @@ bash scripts/headless.sh COMANDO   # qualquer outro comando com janela
 
 | Arquivo | Responsabilidade |
 | --- | --- |
-| `src/app.rs` | Interface e navegação |
-| `src/backend.rs` | Consultas e operações com pacman e yay |
-| `src/catalog.rs` | AppStream, popularidade e cache |
-| `src/model.rs` | Modelos de pacotes |
+| `src/app.rs` | Interface, navegação, preferências e fila de ações |
+| `src/backend.rs` | Consultas e operações com pacman, `yay` e `paru` |
+| `src/catalog.rs` | AppStream, popularidade, capturas de tela e cache |
+| `src/config.rs` | Preferências salvas em `~/.config/pacmanager/config.json` |
 | `src/design.rs` | Temas e componentes visuais |
+| `src/i18n.rs` | Textos em português e inglês |
 | `src/icons.rs` | Ícones locais e entradas de desktop |
+| `src/maintenance.rs` | Órfãos, cache, `.pacnew` e histórico do pacman |
+| `src/model.rs` | Modelos de pacotes |
+| `src/news.rs` | Notícias do Arch e data da última atualização |
+| `src/search.rs` | Ordenação dos resultados da busca |
 
 Encontrou um erro? [Abra uma issue](https://github.com/8bury/pacmanager/issues) com a versão do PacManager, sua distribuição, o terminal usado e os passos para reproduzir. Contribuições são bem-vindas.
 
