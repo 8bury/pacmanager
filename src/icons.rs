@@ -9,9 +9,20 @@ use std::{
 pub(crate) struct DesktopApp {
     pub name: String,
     pub icon: Option<String>,
+    pub exec: Option<String>,
+    pub desktop_id: Option<String>,
 }
 
-pub(crate) fn desktop_app(text: &str) -> Option<DesktopApp> {
+/// Name keys in lookup order: the requested language first, then the other one.
+fn name_keys(prefer_pt: bool) -> [&'static str; 5] {
+    if prefer_pt {
+        ["Name[pt_BR]", "Name[pt]", "Name", "Name[en_US]", "Name[en]"]
+    } else {
+        ["Name[en_US]", "Name[en]", "Name", "Name[pt_BR]", "Name[pt]"]
+    }
+}
+
+fn desktop_fields(text: &str) -> HashMap<&str, &str> {
     let mut active = false;
     let mut fields = HashMap::new();
     for line in text.lines().map(str::trim) {
@@ -24,26 +35,53 @@ pub(crate) fn desktop_app(text: &str) -> Option<DesktopApp> {
             fields.insert(key.trim(), value.trim());
         }
     }
+    fields
+}
+
+pub(crate) fn desktop_app(text: &str) -> Option<DesktopApp> {
+    desktop_app_for_lang(text, true)
+}
+
+pub(crate) fn desktop_app_for_lang(text: &str, prefer_pt: bool) -> Option<DesktopApp> {
+    let fields = desktop_fields(text);
     if ["Hidden", "NoDisplay"]
         .iter()
         .any(|key| fields.get(key) == Some(&"true"))
     {
         return None;
     }
-    let name = fields
-        .get("Name[pt_BR]")
-        .or_else(|| fields.get("Name[pt]"))
-        .or_else(|| fields.get("Name"))?;
-    if name.is_empty() {
-        return None;
-    }
+    let name = name_keys(prefer_pt)
+        .iter()
+        .filter_map(|key| fields.get(*key))
+        .find(|value| !value.is_empty())?;
     Some(DesktopApp {
         name: (*name).into(),
         icon: fields
             .get("Icon")
             .filter(|v| !v.is_empty())
             .map(|v| (*v).into()),
+        // Field codes such as %U stay in place; the caller decides how to pass arguments.
+        exec: fields
+            .get("Exec")
+            .filter(|v| !v.is_empty())
+            .map(|v| (*v).into()),
+        desktop_id: None,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn desktop_app_from_path(path: &Path, text: &str) -> Option<DesktopApp> {
+    desktop_app_from_path_for_lang(path, text, true)
+}
+
+pub(crate) fn desktop_app_from_path_for_lang(
+    path: &Path,
+    text: &str,
+    prefer_pt: bool,
+) -> Option<DesktopApp> {
+    let mut app = desktop_app_for_lang(text, prefer_pt)?;
+    app.desktop_id = path.file_name().and_then(|s| s.to_str()).map(str::to_owned);
+    Some(app)
 }
 
 fn safe_name(name: &str) -> bool {
@@ -228,11 +266,13 @@ mod tests {
     fn desktop_sections_and_visibility() {
         assert_eq!(
             desktop_app(
-                "[Other]\nIcon=wrong\n[Desktop Entry]\nName=Code\nIcon=code\n[Desktop Action Open]\nName=Wrong\nIcon=wrong"
+                "[Other]\nIcon=wrong\n[Desktop Entry]\nName=Code\nIcon=code\nExec=code %F\n[Desktop Action Open]\nName=Wrong\nIcon=wrong\nExec=wrong"
             ),
             Some(DesktopApp {
                 name: "Code".into(),
-                icon: Some("code".into())
+                icon: Some("code".into()),
+                exec: Some("code %F".into()),
+                desktop_id: None
             })
         );
         for hidden in ["Hidden", "NoDisplay"] {
@@ -243,6 +283,61 @@ mod tests {
                 .is_none()
             );
         }
+    }
+    #[test]
+    fn desktop_path_supplies_desktop_id() {
+        let path = Path::new("/usr/share/applications/firefox.desktop");
+        let app = desktop_app_from_path(
+            path,
+            "[Desktop Entry]\nName=Firefox\nExec=firefox %u\nIcon=firefox",
+        )
+        .unwrap();
+        assert_eq!(app.desktop_id.as_deref(), Some("firefox.desktop"));
+        assert_eq!(app.exec.as_deref(), Some("firefox %u"));
+        assert_eq!(app.name, "Firefox");
+        assert_eq!(
+            desktop_app_from_path_for_lang(
+                path,
+                "[Desktop Entry]\nName=Firefox\nName[en]=Firefox EN",
+                false
+            )
+            .unwrap()
+            .desktop_id
+            .as_deref(),
+            Some("firefox.desktop")
+        );
+        assert!(
+            desktop_app_from_path(
+                Path::new("/usr/share/applications/hidden.desktop"),
+                "[Desktop Entry]\nName=Hidden\nHidden=true"
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn language_preference_follows_requested_locale() {
+        let text = "[Desktop Entry]\nName=Firefox\nName[en]=Firefox EN\nName[en_US]=Firefox US\nName[pt]=Firefox PT\nName[pt_BR]=Navegador Firefox";
+        assert_eq!(desktop_app(text).unwrap().name, "Navegador Firefox");
+        assert_eq!(
+            desktop_app_for_lang(text, true).unwrap().name,
+            "Navegador Firefox"
+        );
+        assert_eq!(
+            desktop_app_for_lang(text, false).unwrap().name,
+            "Firefox US"
+        );
+        let partial = "[Desktop Entry]\nName=Files\nName[en]=Files EN\nName[pt]=Arquivos";
+        assert_eq!(
+            desktop_app_for_lang(partial, true).unwrap().name,
+            "Arquivos"
+        );
+        assert_eq!(
+            desktop_app_for_lang(partial, false).unwrap().name,
+            "Files EN"
+        );
+        let untagged = "[Desktop Entry]\nName=Files";
+        assert_eq!(desktop_app_for_lang(untagged, true).unwrap().name, "Files");
+        assert_eq!(desktop_app_for_lang(untagged, false).unwrap().name, "Files");
     }
     #[test]
     fn custom_theme_and_alias() {

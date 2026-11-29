@@ -118,6 +118,7 @@ mod tests {
             is_app: app,
             icon_path: None,
             aur_popularity: None,
+            desktop_file: None,
         }
     }
 

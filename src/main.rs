@@ -1,6 +1,7 @@
 mod app;
 mod design;
 use pacmanager::backend;
+use pacmanager::i18n::LangPreference;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -9,16 +10,22 @@ fn main() -> eframe::Result {
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-confirm] [--check] [--help]\n  --theme Escolhe o tema nesta execução.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema."
+            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-confirm] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, categories ou maintenance."
         );
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--check") && !args.iter().any(|arg| arg == "--demo") {
         let capabilities = backend::capabilities();
         println!(
-            "pacman={} yay={} terminal={}",
-            capabilities.pacman, capabilities.yay, capabilities.terminal
+            "pacman={} yay={} paru={} checkupdates={} paccache={} terminal={}",
+            capabilities.pacman,
+            capabilities.yay,
+            capabilities.paru,
+            capabilities.checkupdates,
+            capabilities.paccache,
+            capabilities.terminal
         );
+        println!("terminais: {}", capabilities.terminals.join(", "));
         let mut failed = false;
         match pacmanager::catalog::load() {
             Ok(catalog) => {
@@ -79,11 +86,28 @@ fn main() -> eframe::Result {
         .and_then(|index| args.get(index + 1))
         .cloned();
     let demo_confirm = args.iter().any(|arg| arg == "--demo-confirm");
-    if demo_tab
-        .as_deref()
-        .is_some_and(|tab| !["explore", "installed", "updates", "categories"].contains(&tab))
-    {
-        eprintln!("--demo-tab espera explore, installed, updates ou categories");
+    let lang = args.iter().position(|arg| arg == "--lang").map(|index| {
+        match args.get(index + 1).map(String::as_str) {
+            Some("pt") => LangPreference::PtBr,
+            Some("en") => LangPreference::En,
+            Some("system") => LangPreference::System,
+            _ => {
+                eprintln!("--lang espera pt, en ou system");
+                std::process::exit(2);
+            }
+        }
+    });
+    if demo_tab.as_deref().is_some_and(|tab| {
+        ![
+            "explore",
+            "installed",
+            "updates",
+            "categories",
+            "maintenance",
+        ]
+        .contains(&tab)
+    }) {
+        eprintln!("--demo-tab espera explore, installed, updates, categories ou maintenance");
         std::process::exit(2);
     }
     if (demo_app.is_some() || demo_tab.is_some() || demo_search.is_some() || demo_confirm) && !demo
@@ -121,6 +145,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut store = app::Store::new(cc, demo);
+            if let Some(lang) = lang {
+                store.apply_language(lang, false);
+            }
             if let Some(theme) = theme {
                 let _ = design::set_theme(&cc.egui_ctx, theme, false);
             }

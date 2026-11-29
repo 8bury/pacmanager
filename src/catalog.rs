@@ -20,6 +20,9 @@ pub struct Catalog {
 pub struct AppMetadata {
     pub categories: Vec<String>,
     pub popularity: Option<f64>,
+    pub long_description: Option<String>,
+    pub screenshots: Vec<String>,
+    pub homepage: Option<String>,
 }
 pub struct Category {
     pub id: &'static str,
@@ -71,12 +74,20 @@ const SOURCE: &str = "https://sources.archlinux.org/other/packages/archlinux-app
 const PKGSTATS: &str = "https://pkgstats.archlinux.de/api/packages?limit=10000";
 const LIMIT: usize = 128 * 1024 * 1024;
 const FRESH: Duration = Duration::from_secs(86400);
+const SCREENSHOT_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_SCREENSHOTS: usize = 4;
+const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// Rank of text that declares no language, after the four served languages.
+const UNTAGGED: u8 = 4;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Component {
     package: String,
     name: String,
     summary: String,
     categories: Vec<String>,
+    description: Option<String>,
+    screenshots: Vec<String>,
+    homepage: Option<String>,
 }
 fn valid_package(s: &str) -> bool {
     !s.is_empty()
@@ -84,25 +95,172 @@ fn valid_package(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"@._+-".contains(&c))
 }
-fn localized(node: roxmltree::Node<'_, '_>, tag: &str) -> String {
-    node.children()
+/// Languages the catalog serves, best first. Positions 0 and 1 belong to the
+/// requested language family, 2 and 3 to the other one.
+fn language_chain(prefer_pt: bool) -> [&'static str; 4] {
+    if prefer_pt {
+        ["pt_br", "pt", "en_us", "en"]
+    } else {
+        ["en_us", "en", "pt_br", "pt"]
+    }
+}
+/// Rank of a declared language, `None` when the catalog cannot serve it.
+fn language_rank(lang: &str, prefer_pt: bool) -> Option<u8> {
+    let lang = lang.trim().replace('-', "_").to_ascii_lowercase();
+    language_chain(prefer_pt)
+        .iter()
+        .position(|candidate| *candidate == lang.as_str())
+        .map(|index| index as u8)
+}
+/// Rank of a node's text: its own `xml:lang`, the inherited rank when it has
+/// none, or `None` when it declares a language the catalog cannot serve.
+fn content_rank(node: roxmltree::Node<'_, '_>, inherited: u8, prefer_pt: bool) -> Option<u8> {
+    match node.attribute(("http://www.w3.org/XML/1998/namespace", "lang")) {
+        None => Some(inherited),
+        Some(lang) => language_rank(lang, prefer_pt),
+    }
+}
+/// Rank of the text to keep: the requested language family wins, then untagged
+/// text, then any other language that happens to be present.
+fn chosen_rank(ranks: &[u8]) -> Option<u8> {
+    let best = ranks.iter().copied().min()?;
+    if best < 2 || !ranks.contains(&UNTAGGED) {
+        return Some(best);
+    }
+    Some(UNTAGGED)
+}
+fn localized(node: roxmltree::Node<'_, '_>, tag: &str, prefer_pt: bool) -> String {
+    let candidates: Vec<(u8, &str)> = node
+        .children()
         .filter(|n| n.has_tag_name(tag))
         .filter_map(|n| {
-            let rank = match n.attribute(("http://www.w3.org/XML/1998/namespace", "lang")) {
-                Some("pt_BR") => 0,
-                Some("pt") => 1,
-                Some("en") => 2,
-                None => 3,
-                _ => return None,
-            };
-            Some((rank, n.text().unwrap_or_default().trim()))
+            let rank = content_rank(n, UNTAGGED, prefer_pt)?;
+            let text = n.text().unwrap_or_default().trim();
+            (!text.is_empty()).then_some((rank, text))
         })
-        .filter(|(_, text)| !text.is_empty())
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, text)| text.to_owned())
-        .unwrap_or_default()
+        .collect();
+    let ranks: Vec<u8> = candidates.iter().map(|(rank, _)| *rank).collect();
+    match chosen_rank(&ranks) {
+        Some(rank) => candidates
+            .iter()
+            .find(|(r, _)| *r == rank)
+            .map(|(_, text)| (*text).to_owned())
+            .unwrap_or_default(),
+        None => String::new(),
+    }
 }
-fn parse_xml(bytes: &[u8]) -> Result<Vec<Component>, String> {
+/// Text of an element and its inline children with whitespace runs collapsed.
+fn flat_text(node: roxmltree::Node<'_, '_>) -> String {
+    let mut text = String::new();
+    for child in node.descendants().filter(|n| n.is_text()) {
+        text.push_str(child.text().unwrap_or_default());
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// Join the blocks of one language: paragraphs separated by a blank line, list
+/// items already separated by newlines.
+fn join_blocks(blocks: &[(u8, String)]) -> Option<String> {
+    let ranks: Vec<u8> = blocks.iter().map(|(rank, _)| *rank).collect();
+    let rank = chosen_rank(&ranks)?;
+    let text = blocks
+        .iter()
+        .filter(|(r, _)| *r == rank)
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!text.is_empty()).then_some(text)
+}
+/// Long description made of `<p>` paragraphs and `- item` bullet lines.
+fn localized_description(node: roxmltree::Node<'_, '_>, prefer_pt: bool) -> Option<String> {
+    let (rank, description) = node
+        .children()
+        .filter(|n| n.has_tag_name("description"))
+        .filter_map(|n| Some((content_rank(n, UNTAGGED, prefer_pt)?, n)))
+        .min_by_key(|(rank, _)| *rank)?;
+    let mut blocks: Vec<(u8, String)> = Vec::new();
+    for child in description.children().filter(|n| n.is_element()) {
+        if child.has_tag_name("p") {
+            if let Some(paragraph_rank) = content_rank(child, rank, prefer_pt) {
+                let text = flat_text(child);
+                if !text.is_empty() {
+                    blocks.push((paragraph_rank, text));
+                }
+            }
+        } else if child.has_tag_name("ul") || child.has_tag_name("ol") {
+            let mut items: Vec<(u8, String)> = child
+                .children()
+                .filter(|n| n.has_tag_name("li"))
+                .filter_map(|n| {
+                    let rank = content_rank(n, rank, prefer_pt)?;
+                    let text = flat_text(n);
+                    (!text.is_empty()).then(|| (rank, format!("- {text}")))
+                })
+                .collect();
+            items.sort_by_key(|(rank, _)| *rank);
+            if let Some(best) = items.first().map(|(rank, _)| *rank) {
+                let lines: Vec<&str> = items
+                    .iter()
+                    .filter(|(rank, _)| *rank == best)
+                    .map(|(_, line)| line.as_str())
+                    .collect();
+                blocks.push((best, lines.join("\n")));
+            }
+        }
+    }
+    if blocks.is_empty() {
+        let text = flat_text(description);
+        return (!text.is_empty()).then_some(text);
+    }
+    join_blocks(&blocks)
+}
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+fn is_png_url(url: &str) -> bool {
+    is_http_url(url) && url.to_ascii_lowercase().ends_with(".png")
+}
+/// PNG URLs, one per `<screenshot>`, preferring thumbnails over sources.
+fn localized_screenshots(node: roxmltree::Node<'_, '_>) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for screenshot in node
+        .children()
+        .filter(|n| n.has_tag_name("screenshots"))
+        .flat_map(|n| n.children())
+        .filter(|n| n.has_tag_name("screenshot"))
+    {
+        let mut images: Vec<(u8, String)> = screenshot
+            .children()
+            .filter(|n| n.has_tag_name("image"))
+            .filter_map(|n| {
+                let url = n.text().unwrap_or_default().trim();
+                let rank = match n.attribute("type") {
+                    Some("thumbnail") => 0,
+                    Some("source") => 1,
+                    _ => 2,
+                };
+                is_png_url(url).then(|| (rank, url.to_owned()))
+            })
+            .collect();
+        images.sort_by_key(|(rank, _)| *rank);
+        if let Some((_, url)) = images.into_iter().next()
+            && !urls.contains(&url)
+        {
+            urls.push(url);
+        }
+    }
+    urls.truncate(MAX_SCREENSHOTS);
+    urls
+}
+fn localized_homepage(node: roxmltree::Node<'_, '_>) -> Option<String> {
+    node.children()
+        .filter(|n| n.has_tag_name("url"))
+        .filter(|n| n.attribute("type") == Some("homepage"))
+        .filter_map(|n| n.text())
+        .map(str::trim)
+        .find(|url| is_http_url(url))
+        .map(str::to_owned)
+}
+fn parse_xml_for_lang(bytes: &[u8], prefer_pt: bool) -> Result<Vec<Component>, String> {
     let xml = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let mut components: HashMap<String, Component> = HashMap::new();
@@ -117,6 +275,9 @@ fn parse_xml(bytes: &[u8]) -> Result<Vec<Component>, String> {
             .filter_map(|n| n.text())
             .map(str::to_owned)
             .collect();
+        let description = localized_description(node, prefer_pt);
+        let screenshots = localized_screenshots(node);
+        let homepage = localized_homepage(node);
         for package in node
             .children()
             .filter(|n| n.has_tag_name("pkgname"))
@@ -128,9 +289,12 @@ fn parse_xml(bytes: &[u8]) -> Result<Vec<Component>, String> {
             }
             let component = Component {
                 package: package.into(),
-                name: localized(node, "name"),
-                summary: localized(node, "summary"),
+                name: localized(node, "name", prefer_pt),
+                summary: localized(node, "summary", prefer_pt),
                 categories: categories.clone(),
+                description: description.clone(),
+                screenshots: screenshots.clone(),
+                homepage: homepage.clone(),
             };
             components
                 .entry(package.into())
@@ -148,7 +312,11 @@ fn parse_xml(bytes: &[u8]) -> Result<Vec<Component>, String> {
     result.sort_by(|a, b| a.package.cmp(&b.package));
     Ok(result)
 }
-fn read_xml(path: &Path) -> Result<Vec<Component>, String> {
+#[cfg(test)]
+fn parse_xml(bytes: &[u8]) -> Result<Vec<Component>, String> {
+    parse_xml_for_lang(bytes, true)
+}
+fn read_xml(path: &Path, prefer_pt: bool) -> Result<Vec<Component>, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let reader: Box<dyn Read> = if path.extension().is_some_and(|e| e == "gz") {
         Box::new(flate2::read::GzDecoder::new(file))
@@ -163,7 +331,7 @@ fn read_xml(path: &Path) -> Result<Vec<Component>, String> {
     if bytes.len() > LIMIT {
         return Err("AppStream excedeu o limite de tamanho".into());
     }
-    parse_xml(&bytes)
+    parse_xml_for_lang(&bytes, prefer_pt)
 }
 fn cache_dir() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
@@ -198,6 +366,44 @@ fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temp = path.with_extension(format!("tmp-{}", std::process::id()));
     fs::write(&temp, bytes).map_err(|e| e.to_string())?;
     fs::rename(temp, path).map_err(|e| e.to_string())
+}
+/// Cache file holding the components already localized for one language.
+fn appstream_cache(prefer_pt: bool) -> PathBuf {
+    cache_dir().join(if prefer_pt {
+        "appstream-v2-pt.json"
+    } else {
+        "appstream-v2-en.json"
+    })
+}
+/// FNV-1a 64 bit hash, used to name a cached screenshot after its URL.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+/// Download a PNG screenshot once and reuse it from the screenshot cache.
+pub fn load_screenshot(url: &str) -> Result<Vec<u8>, String> {
+    if !is_http_url(url) {
+        return Err("Endereço de captura inválido".into());
+    }
+    let path = cache_dir()
+        .join("screenshots")
+        .join(format!("{:016x}.png", fnv1a(url.as_bytes())));
+    if let Ok(bytes) = fs::read(&path)
+        && bytes.starts_with(PNG_MAGIC)
+    {
+        return Ok(bytes);
+    }
+    let bytes = download(url, SCREENSHOT_LIMIT)?;
+    if !bytes.starts_with(PNG_MAGIC) {
+        return Err("Captura de tela não está em PNG".into());
+    }
+    // The cache only saves a second download, so a write failure keeps the image.
+    let _ = write_cache(&path, &bytes);
+    Ok(bytes)
 }
 fn cached<T: serde::de::DeserializeOwned + serde::Serialize>(
     path: &Path,
@@ -235,7 +441,7 @@ fn cached<T: serde::de::DeserializeOwned + serde::Serialize>(
         },
     }
 }
-fn remote_components() -> Result<Vec<Component>, String> {
+fn remote_components(prefer_pt: bool) -> Result<Vec<Component>, String> {
     let index = String::from_utf8(download(SOURCE, 1024 * 1024)?).map_err(|e| e.to_string())?;
     let date = index
         .split("href=\"")
@@ -257,11 +463,11 @@ fn remote_components() -> Result<Vec<Component>, String> {
         if xml.len() > LIMIT {
             return Err("AppStream excedeu o limite de tamanho".into());
         }
-        all.extend(parse_xml(&xml)?);
+        all.extend(parse_xml_for_lang(&xml, prefer_pt)?);
     }
     Ok(all)
 }
-fn local_components(warnings: &mut Vec<String>) -> Vec<Component> {
+fn local_components(warnings: &mut Vec<String>, prefer_pt: bool) -> Vec<Component> {
     let mut all = Vec::new();
     for root in [
         "/usr/share/swcatalog/xml",
@@ -279,7 +485,7 @@ fn local_components(warnings: &mut Vec<String>) -> Vec<Component> {
             }) {
                 continue;
             }
-            match read_xml(&path) {
+            match read_xml(&path, prefer_pt) {
                 Ok(c) => all.extend(c),
                 Err(e) => warnings.push(format!("AppStream {}: {e}", path.display())),
             }
@@ -316,14 +522,18 @@ fn names_search(batch: &[String]) -> Result<Vec<Package>, String> {
     }
 }
 pub fn load() -> Result<Catalog, String> {
+    load_for_lang(true)
+}
+/// Load the catalog, picking names and descriptions for the requested language.
+pub fn load_for_lang(prefer_pt: bool) -> Result<Catalog, String> {
     let mut warnings = Vec::new();
-    let mut components = local_components(&mut warnings);
+    let mut components = local_components(&mut warnings, prefer_pt);
     if components.is_empty() {
         components = cached(
-            &cache_dir().join("appstream-v1.json"),
+            &appstream_cache(prefer_pt),
             "AppStream",
             &mut warnings,
-            remote_components,
+            || remote_components(prefer_pt),
         )?;
     }
     let popularity = match cached(
@@ -392,6 +602,9 @@ pub fn load() -> Result<Catalog, String> {
             AppMetadata {
                 categories: c.categories.clone(),
                 popularity: popularity.get(&p.name).copied(),
+                long_description: c.description.clone(),
+                screenshots: c.screenshots.clone(),
+                homepage: c.homepage.clone(),
             },
         );
         true
@@ -421,6 +634,28 @@ pub fn load() -> Result<Catalog, String> {
         package_popularity: popularity,
     })
 }
+/// Sample descriptions and homepages used by the demo catalog.
+fn demo_details(name: &str) -> (Option<String>, Option<String>) {
+    match name {
+        "firefox" => (
+            Some("Navegador da Mozilla com bloqueio de rastreadores, abas verticais e leitura em voz alta. Sincroniza favoritos, senhas e histórico entre dispositivos.".into()),
+            Some("https://www.mozilla.org/firefox/".into()),
+        ),
+        "gimp" => (
+            Some("Editor de imagens para retoque de fotos, composição e desenho. Trabalha com camadas, máscaras, caminhos e uma coleção grande de filtros.".into()),
+            Some("https://www.gimp.org/".into()),
+        ),
+        "vlc" => (
+            Some("Reprodutor de mídia que abre quase qualquer formato de vídeo e áudio sem codecs extras. Também transmite pela rede e converte arquivos.".into()),
+            Some("https://www.videolan.org/vlc/".into()),
+        ),
+        "code" => (
+            Some("Editor de código com depuração integrada, controle de versão e milhares de extensões para as linguagens mais usadas.".into()),
+            Some("https://code.visualstudio.com/".into()),
+        ),
+        _ => (None, None),
+    }
+}
 pub fn demo(packages: Vec<Package>) -> Catalog {
     let groups = [
         ("Graphics", &["gimp", "inkscape", "blender", "krita"][..]),
@@ -442,6 +677,7 @@ pub fn demo(packages: Vec<Package>) -> Catalog {
     let metadata = packages
         .iter()
         .map(|p| {
+            let (long_description, homepage) = demo_details(&p.name);
             (
                 p.name.clone(),
                 AppMetadata {
@@ -451,6 +687,9 @@ pub fn demo(packages: Vec<Package>) -> Catalog {
                         .map(|(id, _)| id.to_string())
                         .collect(),
                     popularity: None,
+                    long_description,
+                    screenshots: vec![],
+                    homepage,
                 },
             )
         })
@@ -516,5 +755,124 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("cache antigo"));
         fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn descriptions_keep_paragraphs_and_bullets() {
+        let xml = br#"<components><component type="desktop-application"><pkgname>paint</pkgname><name>Paint</name><description><p>  First   paragraph. </p><p>Second paragraph.</p><ul><li>one</li><li>two</li></ul></description></component></components>"#;
+        let c = parse_xml(xml).unwrap();
+        assert_eq!(
+            c[0].description.as_deref(),
+            Some("First paragraph.\n\nSecond paragraph.\n\n- one\n- two")
+        );
+    }
+    #[test]
+    fn descriptions_prefer_the_requested_language() {
+        let xml = r#"<components><component type="desktop-application"><pkgname>paint</pkgname><name>Paint</name><description><p>English text.</p><p xml:lang="pt_BR">Texto em português.</p><p xml:lang="de">Deutsch.</p></description></component></components>"#;
+        assert_eq!(
+            parse_xml_for_lang(xml.as_bytes(), true).unwrap()[0]
+                .description
+                .as_deref(),
+            Some("Texto em português.")
+        );
+        assert_eq!(
+            parse_xml_for_lang(xml.as_bytes(), false).unwrap()[0]
+                .description
+                .as_deref(),
+            Some("English text.")
+        );
+        let only_portuguese = r#"<components><component type="desktop-application"><pkgname>paint</pkgname><name>Paint</name><description><p xml:lang="pt">Só português.</p></description></component></components>"#;
+        assert_eq!(
+            parse_xml_for_lang(only_portuguese.as_bytes(), false).unwrap()[0]
+                .description
+                .as_deref(),
+            Some("Só português.")
+        );
+    }
+    #[test]
+    fn names_follow_the_requested_language() {
+        let xml = br#"<components><component type="desktop-application"><pkgname>paint</pkgname><name>Paint</name><name xml:lang="pt_BR">Pintura</name><name xml:lang="en">Paint EN</name><summary xml:lang="pt">Desenhe</summary></component></components>"#;
+        assert_eq!(parse_xml_for_lang(xml, true).unwrap()[0].name, "Pintura");
+        assert_eq!(parse_xml_for_lang(xml, true).unwrap()[0].summary, "Desenhe");
+        assert_eq!(parse_xml_for_lang(xml, false).unwrap()[0].name, "Paint EN");
+        assert_eq!(
+            parse_xml_for_lang(xml, false).unwrap()[0].summary,
+            "Desenhe"
+        );
+        let untagged = br#"<components><component type="desktop-application"><pkgname>paint</pkgname><name>Paint</name><name xml:lang="pt">Pintura</name></component></components>"#;
+        assert_eq!(
+            parse_xml_for_lang(untagged, false).unwrap()[0].name,
+            "Paint"
+        );
+    }
+    #[test]
+    fn screenshots_keep_png_http_urls_only() {
+        let xml = br#"<components><component type="desktop-application"><pkgname>app</pkgname><name>App</name><screenshots><screenshot type="default"><image type="source">https://example.org/big.png</image><image type="thumbnail">https://example.org/small.png</image></screenshot><screenshot><image type="source">https://example.org/small.png</image></screenshot><screenshot><image type="source">https://example.org/photo.jpg</image><image type="source">ftp://example.org/x.png</image></screenshot><screenshot><image type="source">https://example.org/Third.PNG</image></screenshot><screenshot><image type="source">https://example.org/fourth.png</image></screenshot><screenshot><image type="source">https://example.org/fifth.png</image></screenshot><screenshot><image type="source">https://example.org/sixth.png</image></screenshot></screenshots></component></components>"#;
+        assert_eq!(
+            parse_xml(xml).unwrap()[0].screenshots,
+            vec![
+                "https://example.org/small.png",
+                "https://example.org/Third.PNG",
+                "https://example.org/fourth.png",
+                "https://example.org/fifth.png",
+            ]
+        );
+    }
+    #[test]
+    fn homepage_requires_an_http_url() {
+        let xml = br#"<components><component type="desktop-application"><pkgname>app</pkgname><name>App</name><url type="bugtracker">https://bugs.example.org</url><url type="homepage"> https://example.org/app </url></component></components>"#;
+        assert_eq!(
+            parse_xml(xml).unwrap()[0].homepage.as_deref(),
+            Some("https://example.org/app")
+        );
+        let unreachable = br#"<components><component type="desktop-application"><pkgname>app</pkgname><name>App</name><url type="homepage">javascript:alert(1)</url></component></components>"#;
+        assert!(parse_xml(unreachable).unwrap()[0].homepage.is_none());
+        let missing = br#"<components><component type="desktop-application"><pkgname>app</pkgname><name>App</name></component></components>"#;
+        assert!(parse_xml(missing).unwrap()[0].homepage.is_none());
+    }
+    #[test]
+    fn language_variants_use_separate_cache_files() {
+        assert!(appstream_cache(true).ends_with("appstream-v2-pt.json"));
+        assert!(appstream_cache(false).ends_with("appstream-v2-en.json"));
+        assert_ne!(appstream_cache(true), appstream_cache(false));
+    }
+    #[test]
+    fn screenshot_cache_names_are_stable() {
+        let url = "https://example.org/shot.png";
+        assert_eq!(fnv1a(url.as_bytes()), fnv1a(url.as_bytes()));
+        assert_ne!(
+            fnv1a(b"https://example.org/a.png"),
+            fnv1a(b"https://example.org/b.png")
+        );
+        assert_eq!(format!("{:016x}", fnv1a(url.as_bytes())).len(), 16);
+        assert!(load_screenshot("file:///tmp/shot.png").is_err());
+        assert!(load_screenshot("ftp://example.org/shot.png").is_err());
+        assert!(load_screenshot("").is_err());
+    }
+    #[test]
+    fn demo_ships_descriptions_and_homepages() {
+        let package = |name: &str| Package {
+            name: name.into(),
+            display_name: name.into(),
+            version: "1.0".into(),
+            description: String::new(),
+            source: crate::model::Source::Official("extra".into()),
+            installed_version: None,
+            is_app: true,
+            icon_path: None,
+            aur_popularity: None,
+            desktop_file: None,
+        };
+        let catalog = demo(vec![package("firefox"), package("kitty")]);
+        let firefox = &catalog.metadata["firefox"];
+        assert!(firefox.long_description.is_some());
+        assert_eq!(
+            firefox.homepage.as_deref(),
+            Some("https://www.mozilla.org/firefox/")
+        );
+        assert!(firefox.screenshots.is_empty());
+        let kitty = &catalog.metadata["kitty"];
+        assert!(kitty.long_description.is_none());
+        assert!(kitty.homepage.is_none());
+        assert!(kitty.screenshots.is_empty());
     }
 }

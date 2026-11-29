@@ -1,5 +1,9 @@
 pub mod backend;
 pub mod catalog;
+pub mod config;
+pub mod i18n;
 pub mod icons;
+pub mod maintenance;
 pub mod model;
+pub mod news;
 pub mod search;

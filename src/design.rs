@@ -231,6 +231,40 @@ pub fn heading(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text).font(bold_font(size))
 }
 
+/// Moldura padrão dos cartões: mesmo canto e mesma margem em toda a aplicação.
+pub fn card_frame(ctx: &egui::Context) -> egui::Frame {
+    let colors = palette(ctx);
+    egui::Frame::new()
+        .fill(colors.card)
+        .corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(16, 14))
+}
+
+/// Cabeçalho de cartão: ícone, título e subtítulo à esquerda, ação à direita.
+pub fn section_card_header(
+    ui: &mut egui::Ui,
+    icon: NavIcon,
+    title: &str,
+    subtitle: &str,
+    right: impl FnOnce(&mut egui::Ui),
+) -> Response {
+    let colors = palette(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+        draw_symbol(ui.painter(), rect, icon, colors.blue);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(heading(title, 14.0));
+            if !subtitle.is_empty() {
+                ui.label(RichText::new(subtitle).size(12.0).color(colors.secondary));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+    })
+    .response
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
     /// Ação principal: azul preenchido.
@@ -334,6 +368,45 @@ pub fn pill_tone(
         painter
             .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
             .galley(rect.center() - galley.size() * 0.5, galley, color);
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+    .inner
+}
+
+/// Cápsula compacta para ações secundárias dentro de uma linha de conteúdo.
+pub fn small_pill(ui: &mut egui::Ui, label: &str, enabled: bool, active: bool) -> Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let colors = palette(ui.ctx());
+        let font = bold_font(11.0);
+        let galley = ui.painter().layout_no_wrap(label.into(), font, colors.blue);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2((galley.size().x + 22.0).max(52.0), 24.0),
+            egui::Sense::click(),
+        );
+        let (rest, hover) = if active {
+            (
+                colors.accent_soft,
+                colors.accent_soft.lerp_to_gamma(colors.blue, 0.16),
+            )
+        } else {
+            (colors.control, colors.accent_soft)
+        };
+        let fill = if enabled {
+            hover_mix(ui, response.id, response.hovered(), rest, hover)
+        } else {
+            colors.control
+        };
+        ui.painter().rect_filled(rect, 12, fill);
+        let text = if enabled {
+            colors.blue
+        } else {
+            colors.secondary
+        };
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, text);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
+        });
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
@@ -469,8 +542,73 @@ pub fn switch_row(ui: &mut egui::Ui, on: &mut bool, title: &str, detail: &str) -
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Botão de filtros do campo de busca; azul e com ponto quando há filtro ativo.
-pub fn filter_button(ui: &mut egui::Ui, active: bool) -> Response {
+/// Linha de confirmação com caixa de seleção desenhada.
+pub fn checkbox_row(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Response {
+    let colors = palette(ui.ctx());
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui.painter().layout_no_wrap(label.into(), font, colors.text);
+    let (rect, mut response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), (galley.size().y + 8.0).max(24.0)),
+        egui::Sense::click(),
+    );
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, label)
+    });
+    let box_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + 9.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("checked"), *checked, 0.12);
+    let fill = colors.control.lerp_to_gamma(colors.blue, t);
+    let border = colors.separator.lerp_to_gamma(colors.blue, t);
+    ui.painter().rect_filled(box_rect, 5, fill);
+    ui.painter().rect_stroke(
+        box_rect,
+        5,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    if t > 0.0 {
+        draw_symbol(
+            ui.painter(),
+            box_rect.shrink(3.5),
+            NavIcon::Check,
+            Color32::WHITE.gamma_multiply(t),
+        );
+    }
+    let text = if ui.is_enabled() {
+        colors.text
+    } else {
+        colors.secondary
+    };
+    ui.painter().galley(
+        egui::pos2(
+            box_rect.right() + 10.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Botão de filtros com rótulo e dica próprios.
+pub fn filter_button_labeled(ui: &mut egui::Ui, active: bool, tooltip: &str) -> Response {
+    filter_button_impl(ui, active, tooltip, None)
+}
+
+fn filter_button_impl(
+    ui: &mut egui::Ui,
+    active: bool,
+    label: &str,
+    active_tooltip: Option<&str>,
+) -> Response {
     let colors = palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
@@ -499,15 +637,16 @@ pub fn filter_button(ui: &mut egui::Ui, active: bool) -> Response {
         ui.painter()
             .circle_filled(rect.right_top() + egui::vec2(1.0, -1.0), 3.0, colors.blue);
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, "Filtros")
-    });
-    let response = response.on_hover_text(if active {
-        "Filtros: AUR incluído"
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    let hint = if active {
+        active_tooltip.unwrap_or(label)
     } else {
-        "Filtros"
-    });
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        label
+    };
+    response
+        .on_hover_text(hint)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Botão discreto da barra lateral com ícone e rótulo, no estilo da navegação.
@@ -615,13 +754,35 @@ pub enum Notice {
     Error,
 }
 
+fn notice_tone(colors: &Palette, kind: Notice) -> (Color32, Color32) {
+    match kind {
+        Notice::Info => (colors.accent_soft, colors.blue),
+        Notice::Warning => (colors.warning_soft, colors.warning),
+        Notice::Error => (colors.error_soft, colors.error),
+    }
+}
+
+/// Etiqueta compacta para estados e ações, menor que um aviso.
+pub fn tag(ui: &mut egui::Ui, text: &str, kind: Notice) -> Response {
+    let colors = palette(ui.ctx());
+    let (fill, accent) = notice_tone(&colors, kind);
+    let font = bold_font(10.0);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, accent);
+    let size = egui::vec2((galley.size().x + 16.0).max(24.0), 20.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, 10, fill);
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, accent);
+    response
+}
+
 /// Aviso em faixa colorida com ícone circular.
 pub fn callout(ui: &mut egui::Ui, kind: Notice, text: &str) -> Response {
     let colors = palette(ui.ctx());
-    let (fill, accent, glyph) = match kind {
-        Notice::Info => (colors.accent_soft, colors.blue, "i"),
-        Notice::Warning => (colors.warning_soft, colors.warning, "!"),
-        Notice::Error => (colors.error_soft, colors.error, "!"),
+    let (fill, accent) = notice_tone(&colors, kind);
+    let glyph = match kind {
+        Notice::Info => "i",
+        Notice::Warning | Notice::Error => "!",
     };
     egui::Frame::new()
         .fill(fill)
@@ -685,13 +846,11 @@ pub fn empty_state(ui: &mut egui::Ui, icon: NavIcon, title: &str, message: &str)
     );
 }
 
-/// Botão de voltar com seta e rótulo.
-pub fn back_button(ui: &mut egui::Ui) -> Response {
+/// Botão de voltar com seta e rótulo próprio.
+pub fn back_button_labeled(ui: &mut egui::Ui, label: &str) -> Response {
     let colors = palette(ui.ctx());
     let font = egui::FontId::proportional(13.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap("Voltar".into(), font, colors.blue);
+    let galley = ui.painter().layout_no_wrap(label.into(), font, colors.blue);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(galley.size().x + 36.0, 28.0),
         egui::Sense::click(),
@@ -718,6 +877,46 @@ pub fn back_button(ui: &mut egui::Ui) -> Response {
         galley,
         colors.blue,
     );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Link discreto para páginas externas, com ícone de saída e sublinhado no hover.
+pub fn link_button(ui: &mut egui::Ui, label: &str) -> Response {
+    let colors = palette(ui.ctx());
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui.painter().layout_no_wrap(label.into(), font, colors.blue);
+    let icon = 12.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + icon + 7.0, 20.0),
+        egui::Sense::click(),
+    );
+    let t =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("underline"), response.hovered(), 0.12);
+    let text_rect = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley.size(),
+    );
+    ui.painter().galley(text_rect.min, galley, colors.blue);
+    if t > 0.0 {
+        ui.painter().line_segment(
+            [
+                egui::pos2(text_rect.left(), text_rect.bottom() + 1.0),
+                egui::pos2(text_rect.right(), text_rect.bottom() + 1.0),
+            ],
+            Stroke::new(1.0, colors.blue.gamma_multiply(t)),
+        );
+    }
+    draw_symbol(
+        ui.painter(),
+        Rect::from_center_size(
+            egui::pos2(text_rect.right() + 3.0 + icon * 0.5, rect.center().y),
+            Vec2::splat(icon),
+        ),
+        NavIcon::ExternalLink,
+        colors.blue,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -807,6 +1006,11 @@ pub enum NavIcon {
     Filters,
     Check,
     Appearance,
+    Maintenance,
+    Queue,
+    ExternalLink,
+    News,
+    Trash,
 }
 
 pub fn line_icon(ui: &mut egui::Ui, kind: NavIcon, size: f32) -> Response {
@@ -924,6 +1128,59 @@ fn draw_symbol(p: &egui::Painter, rect: Rect, kind: NavIcon, color: Color32) {
         }
         NavIcon::Back => {
             line(&[(0.66, 0.15), (0.3, 0.5), (0.66, 0.85)]);
+        }
+        NavIcon::Maintenance => {
+            // Escudo com marca de verificação.
+            line(&[
+                (0.5, 0.12),
+                (0.82, 0.26),
+                (0.82, 0.5),
+                (0.5, 0.88),
+                (0.18, 0.5),
+                (0.18, 0.26),
+                (0.5, 0.12),
+            ]);
+            line(&[(0.35, 0.5), (0.46, 0.62), (0.66, 0.4)]);
+        }
+        NavIcon::Queue => {
+            // Lista com sinal de mais, para a fila de ações.
+            for (y, end) in [(0.28, 0.88), (0.52, 0.88), (0.76, 0.58)] {
+                line(&[(0.12, y), (end, y)]);
+            }
+            line(&[(0.76, 0.64), (0.76, 0.88)]);
+            line(&[(0.64, 0.76), (0.88, 0.76)]);
+        }
+        NavIcon::ExternalLink => {
+            // Caixa aberta no canto com a seta saindo.
+            line(&[
+                (0.6, 0.16),
+                (0.16, 0.16),
+                (0.16, 0.84),
+                (0.84, 0.84),
+                (0.84, 0.4),
+            ]);
+            line(&[(0.46, 0.54), (0.86, 0.14)]);
+            line(&[(0.6, 0.12), (0.88, 0.12), (0.88, 0.4)]);
+        }
+        NavIcon::News => {
+            // Jornal com manchete e duas linhas de texto.
+            p.rect_stroke(
+                Rect::from_min_max(at(0.12, 0.2), at(0.88, 0.8)),
+                1,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.rect_filled(Rect::from_min_max(at(0.24, 0.32), at(0.76, 0.42)), 1, color);
+            line(&[(0.24, 0.56), (0.76, 0.56)]);
+            line(&[(0.24, 0.68), (0.6, 0.68)]);
+        }
+        NavIcon::Trash => {
+            // Lixeira com tampa e duas nervuras.
+            line(&[(0.12, 0.26), (0.88, 0.26)]);
+            line(&[(0.4, 0.26), (0.4, 0.15), (0.6, 0.15), (0.6, 0.26)]);
+            line(&[(0.22, 0.26), (0.3, 0.88), (0.7, 0.88), (0.78, 0.26)]);
+            line(&[(0.42, 0.42), (0.45, 0.74)]);
+            line(&[(0.58, 0.42), (0.55, 0.74)]);
         }
     }
 }
@@ -1261,5 +1518,169 @@ mod tests {
     #[test]
     fn disabled_action_does_not_offer_pointer_cursor() {
         assert_ne!(hover_cursor(false), egui::CursorIcon::PointingHand);
+    }
+
+    fn click_first(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui) -> Response) -> bool {
+        let mut target = egui::Pos2::ZERO;
+        let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+            target = draw(ui).rect.center();
+        });
+        initial.textures_delta.clear();
+        let mut clicked = false;
+        click_at(ctx, target, |ui| {
+            clicked |= draw(ui).clicked();
+        });
+        clicked
+    }
+
+    #[test]
+    fn every_icon_variant_draws_its_own_geometry_in_both_themes() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let icons = [
+            (NavIcon::Discover, 1),
+            (NavIcon::Installed, 3),
+            (NavIcon::Updates, 2),
+            (NavIcon::Categories, 4),
+            (NavIcon::Search, 2),
+            (NavIcon::Back, 1),
+            (NavIcon::Filters, 6),
+            (NavIcon::Check, 1),
+            (NavIcon::Appearance, 2),
+            (NavIcon::Maintenance, 2),
+            (NavIcon::Queue, 5),
+            (NavIcon::ExternalLink, 3),
+            (NavIcon::News, 4),
+            (NavIcon::Trash, 5),
+        ];
+        for preference in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            set_theme(&ctx, preference, false).unwrap();
+            for (index, (icon, shapes)) in icons.iter().enumerate() {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let response = line_icon(ui, *icon, 18.0);
+                    assert_eq!(response.rect.size(), Vec2::splat(18.0));
+                });
+                output.textures_delta.clear();
+                assert!(
+                    output.shapes.len() >= *shapes,
+                    "icon {index} drew {} of {shapes} shapes",
+                    output.shapes.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn card_frame_keeps_the_shared_card_geometry() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for preference in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
+            set_theme(&ctx, preference, false).unwrap();
+            let frame = card_frame(&ctx);
+            assert_eq!(frame.fill, palette(&ctx).card);
+            assert_eq!(frame.corner_radius, egui::CornerRadius::same(12));
+            assert_eq!(frame.inner_margin, egui::Margin::symmetric(16, 14));
+        }
+    }
+
+    #[test]
+    fn tag_sets_state_without_offering_click() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for kind in [Notice::Info, Notice::Warning, Notice::Error] {
+            let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let response = tag(ui, "NOVO", kind);
+                assert_eq!(response.rect.height(), 20.0);
+                assert!(!response.sense.senses_click());
+            });
+            initial.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn link_button_opens_with_pointer_cursor() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert!(click_first(&ctx, |ui| link_button(ui, "Homepage")));
+    }
+
+    #[test]
+    fn small_pill_clicks_only_while_enabled() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert!(click_first(&ctx, |ui| small_pill(
+            ui, "+ Fila", true, false
+        )));
+        assert!(!click_first(&ctx, |ui| {
+            small_pill(ui, "+ Fila", false, false)
+        }));
+    }
+
+    #[test]
+    fn checkbox_row_flips_the_confirmation_option() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut checked = false;
+        let toggled = {
+            let mut draw =
+                |ui: &mut egui::Ui| checkbox_row(ui, &mut checked, "Remover dependências");
+            click_first(&ctx, &mut draw)
+        };
+        assert!(toggled && checked);
+    }
+
+    #[test]
+    fn back_button_labeled_keeps_the_back_arrow_and_click() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut narrow = Rect::NOTHING;
+        let mut wide = Rect::NOTHING;
+        let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+            narrow = back_button_labeled(ui, "Voltar").rect;
+            wide = back_button_labeled(ui, "Voltar para o aplicativo").rect;
+        });
+        initial.textures_delta.clear();
+        assert!(wide.width() > narrow.width());
+        assert!(click_first(&ctx, |ui| back_button_labeled(ui, "Voltar")));
+    }
+
+    #[test]
+    fn section_card_header_draws_icon_title_and_action() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut header = Rect::NOTHING;
+        let frame = card_frame(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            frame.show(ui, |ui| {
+                header = section_card_header(
+                    ui,
+                    NavIcon::Maintenance,
+                    "Manutenção",
+                    "Limpeza de órfãos e cache",
+                    |ui| {
+                        small_pill(ui, "Na fila", true, true);
+                    },
+                )
+                .rect;
+            });
+        });
+        output.textures_delta.clear();
+        assert!(header.width() > 0.0);
+        assert!(
+            output.shapes.len() >= 3,
+            "header drew {} shapes",
+            output.shapes.len()
+        );
+    }
+
+    #[test]
+    fn filter_button_labeled_keeps_selection_clickable() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for active in [false, true] {
+            assert!(click_first(&ctx, |ui| filter_button_labeled(
+                ui, active, "Filtros"
+            )));
+        }
     }
 }
