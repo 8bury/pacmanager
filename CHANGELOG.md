@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 · 2026-11-29
+
+- Refinamento visual em todas as telas novas: cartão de notícias do Arch com cabeçalho unificado, metadados da página do aplicativo em bloco único com colunas proporcionais, avisos do AUR consolidados com etiquetas de desatualizado e órfão, dependências opcionais em cartão próprio e lista recolhível de dependências longas.
+- Aba Manutenção com barra proporcional de uso do cache (pacman e AUR), divisórias sutis nos órfãos e arquivos `.pacnew`, indicação em monoespaçada do `sudo pacdiff` e histórico alinhado por data com etiquetas de ação.
+- Menu de Preferências mais legível com divisórias por seção, modal de fila com ícones dos aplicativos e botões de ação alinhados na mesma altura.
+- Pipeline de CI e Release mais rápido, usando o linker `mold`, compilação release paralela, remoção de dependências apt desnecessárias e jobs paralelos com cache compartilhado.
+
 ## 0.3.0 · 2026-11-29
 
 - Notícias do Arch Linux na aba Atualizações, com destaque para os avisos publicados depois da última atualização registrada no `/var/log/pacman.log`.

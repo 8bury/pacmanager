@@ -29,7 +29,7 @@ Encontre aplicativos, consulte os pacotes instalados e acompanhe as atualizaçõ
 - Alternar entre os temas claro, escuro e do sistema e entre português e inglês. As preferências ficam salvas.
 - Experimentar a interface no modo de demonstração, sem alterar pacotes.
 
-A interface usa egui/eframe com OpenGL e funciona em sessões Wayland e X11. A versão atual é `0.3.0`.
+A interface usa egui/eframe com OpenGL e funciona em sessões Wayland e X11. A versão atual é `0.3.1`.
 
 ## Screenshots
 
@@ -69,12 +69,12 @@ Execute o PacManager como seu usuário normal. Ele abre um terminal quando preci
 
 ### Binário da release
 
-Baixe `pacmanager-v0.3.0-linux-x86_64.tar.gz` e `SHA256SUMS` na [página da release](https://github.com/8bury/pacmanager/releases/tag/v0.3.0). Na pasta dos downloads:
+Baixe `pacmanager-v0.3.1-linux-x86_64.tar.gz` e `SHA256SUMS` na [página da release](https://github.com/8bury/pacmanager/releases/tag/v0.3.1). Na pasta dos downloads:
 
 ```sh
 sha256sum --check SHA256SUMS
-tar -xzf pacmanager-v0.3.0-linux-x86_64.tar.gz
-cd pacmanager-v0.3.0-linux-x86_64
+tar -xzf pacmanager-v0.3.1-linux-x86_64.tar.gz
+cd pacmanager-v0.3.1-linux-x86_64
 ./install.sh
 ```
 
