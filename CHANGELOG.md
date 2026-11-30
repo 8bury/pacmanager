@@ -1,6 +1,6 @@
 # Changelog
 
-## Não lançado
+## 0.4.0 · 2026-11-30
 
 - Nova base visual: a fonte Inter (Regular, SemiBold e Bold) vem embutida no binário, com a licença OFL ao lado, no lugar das fontes do sistema. As cores usam os mesmos valores do novo desenho, com menu flutuante e janelas arredondadas.
 - Barra lateral flutuante com busca e atalho Ctrl+F, seções Descobrir e Sistema, contagens simples e Ajustes no rodapé. As páginas abrem com Ctrl+1 a Ctrl+6, Ctrl+R recarrega a página atual e Ctrl+, abre os Ajustes.
