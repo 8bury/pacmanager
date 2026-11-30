@@ -13,7 +13,12 @@ command -v grim >/dev/null || { echo 'Instale grim: sudo pacman -S grim' >&2; ex
 out=$1
 shift
 mkdir -p "$(dirname -- "$out")"
-"${CARGO_TARGET_DIR:-target}/debug/pacmanager" --demo "$@" &
+# O Cargo pode compilar fora de ./target (build.target-dir global, por exemplo);
+# pergunta a ele onde está o binário em vez de supor.
+target_dir=${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps 2>/dev/null |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null ||
+  echo target)}
+"$target_dir/debug/pacmanager" --demo "$@" &
 app=$!
 trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true' EXIT
 rect=''
