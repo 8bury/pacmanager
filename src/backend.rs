@@ -2160,7 +2160,17 @@ mod tests {
         first.try_lock().unwrap();
         assert!(second.try_lock().is_err());
         drop(first);
-        second.try_lock().unwrap();
+        // Another test may spawn a process while `first` is open: between fork
+        // and exec the child shares the open file description, so the lock
+        // outlives `drop(first)` until that child execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while second.try_lock().is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock was not released"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(second);
         fs::remove_file(path).unwrap();
     }
