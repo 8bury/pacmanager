@@ -98,6 +98,37 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Reads a size printed by pacman, such as `35.79 MiB` or `1,5 GiB`, back into
+/// bytes. Unknown units and garbage give `None`.
+pub fn parse_size(text: &str) -> Option<u64> {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    const TIB: u64 = GIB * 1024;
+    let text = text.trim();
+    let end = text
+        .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == ','))
+        .unwrap_or(text.len());
+    let number: f64 = text[..end].replace(',', ".").parse().ok()?;
+    let factor = match text[end..].trim().to_ascii_lowercase().as_str() {
+        "b" => 1,
+        "kib" | "kb" => KIB,
+        "mib" | "mb" => MIB,
+        "gib" | "gb" => GIB,
+        "tib" | "tb" => TIB,
+        _ => return None,
+    };
+    Some((number * factor as f64).round() as u64)
+}
+
+/// Total installed size of the orphans; sizes that cannot be read count zero.
+pub fn orphans_total(orphans: &[OrphanPackage]) -> u64 {
+    orphans
+        .iter()
+        .filter_map(|package| parse_size(&package.installed_size))
+        .sum()
+}
+
 /// Collects every section. The four lookups are independent, so the slow ones
 /// run in parallel and the config scan happens on this thread.
 pub fn load() -> MaintenanceReport {
@@ -306,6 +337,15 @@ fn pacnew_files() -> Vec<PacnewFile> {
         return files;
     }
     scan_pacnew_in(Path::new(CONFIG_ROOT), PACNEW_DEPTH)
+}
+
+/// Splits a path into the file name and the directory that holds it.
+pub fn split_path(path: &str) -> (&str, &str) {
+    match path.rfind('/') {
+        Some(0) => (&path[1..], "/"),
+        Some(index) => (&path[index + 1..], &path[..index]),
+        None => (path, ""),
+    }
 }
 
 fn pacnew_kind(name: &str) -> Option<&'static str> {
@@ -817,5 +857,53 @@ Installed Size  : 104.69 KiB
         assert_eq!(format_bytes(report.cache.pacman_bytes), "1.40 GiB");
         assert_eq!(format_bytes(report.cache.aur_bytes), "420.0 MiB");
         assert!(report.history[0].date >= report.history[7].date);
+    }
+
+    #[test]
+    fn parses_sizes_printed_by_pacman() {
+        assert_eq!(parse_size("512 B"), Some(512));
+        assert_eq!(parse_size("104.69 KiB"), Some(107_203));
+        assert_eq!(parse_size("35.79 MiB"), Some(37_528_535));
+        assert_eq!(parse_size("1,5 GiB"), Some(1_610_612_736));
+        assert_eq!(parse_size("2.00 GiB"), Some(2_147_483_648));
+        assert_eq!(parse_size(" 1024 KB "), Some(1_048_576));
+        assert_eq!(parse_size("1 TiB"), Some(1_099_511_627_776));
+        assert_eq!(parse_size("garbage"), None);
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("12"), None);
+        assert_eq!(parse_size("12 parsecs"), None);
+        assert_eq!(format_bytes(parse_size("35.79 MiB").unwrap()), "35.8 MiB");
+    }
+
+    #[test]
+    fn orphans_total_sums_the_installed_sizes() {
+        let report = demo();
+        // 35.79 MiB + 104.69 KiB + 226.87 KiB
+        assert_eq!(
+            orphans_total(&report.orphans),
+            37_528_535 + 107_203 + 232_315
+        );
+        assert_eq!(orphans_total(&[]), 0);
+        let unreadable = OrphanPackage {
+            name: "x".into(),
+            version: "1-1".into(),
+            description: String::new(),
+            installed_size: "?".into(),
+        };
+        assert_eq!(orphans_total(&[unreadable]), 0);
+    }
+
+    #[test]
+    fn splits_paths_into_name_and_directory() {
+        assert_eq!(
+            split_path("/etc/pacman.conf.pacnew"),
+            ("pacman.conf.pacnew", "/etc")
+        );
+        assert_eq!(
+            split_path("/mkinitcpio.conf.pacnew"),
+            ("mkinitcpio.conf.pacnew", "/")
+        );
+        assert_eq!(split_path("pacman.conf.pacnew"), ("pacman.conf.pacnew", ""));
+        assert_eq!(split_path("/etc/"), ("", "/etc"));
     }
 }

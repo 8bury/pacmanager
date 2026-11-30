@@ -8,8 +8,9 @@
 - Abra Instalados para ver aplicativos. Ative Mostrar componentes do sistema para ver também bibliotecas e ferramentas.
 - Clique no aplicativo para abrir a página dele. Use Voltar para retornar à lista.
 - Na página, instale, remova ou atualize o aplicativo, abra os instalados com o botão Abrir e consulte os detalhes carregados sob demanda.
-- Abra Atualizações para consultar versões novas, ler as notícias do Arch e atualizar o sistema completo.
-- Abra Manutenção para revisar pacotes órfãos, o cache de pacotes, arquivos `.pacnew` e o histórico de transações.
+- Abra Atualizações para consultar versões novas e atualizar o sistema completo.
+- Abra Notícias para ler os avisos do Arch na íntegra, com os comandos prontos para copiar.
+- Abra Manutenção para revisar pacotes órfãos, o cache de pacotes, arquivos `.pacnew` e o histórico de transações, cada um em uma seção que abre e fecha.
 - Use Preferências, no rodapé da barra lateral, para escolher tema, idioma, terminal e auxiliar do AUR.
 
 A busca mostra todos os resultados correspondentes, incluindo ferramentas de terminal. O filtro de componentes do sistema se aplica à lista de instalados. Pacotes instalados fora dos repositórios configurados aparecem como Origem externa; essa indicação não confirma que vieram do AUR.
@@ -30,9 +31,13 @@ A lista de atualizações oficiais é consultada com `checkupdates` quando ele e
 
 Atualizar repositórios abre um terminal e executa `sudo pacman -Sy`, forçando a sincronização das bases locais; após o sucesso, a lista é recarregada automaticamente. Atualizar tudo executa a atualização completa do sistema e, quando há um auxiliar do AUR instalado, completa com as atualizações da comunidade.
 
-No topo da aba, o cartão Notícias do Arch mostra até 10 itens do [feed oficial](https://archlinux.org/feeds/news/), com data, resumo e o link Ler mais. Um item recebe o selo NOVA quando foi publicado depois da última linha `starting full system upgrade` do `/var/log/pacman.log`. Sem essa linha, a referência é a última entrada `upgraded`. Quando o log não pode ser lido, os itens dos últimos 30 dias contam como novos. Dispensar esconde o cartão até a próxima execução; Ver todas e Ocultar alternam quantos itens aparecem.
+A aba Notícias mostra até 10 itens do [feed oficial](https://archlinux.org/feeds/news/), do mais recente ao mais antigo. Cada notícia é uma seção que abre com um clique, ou com Enter e Espaço pelo teclado, e mostra o texto completo publicado no feed: parágrafos, listas, trechos de código e links. Um parágrafo que contém só um comando vira um bloco com o botão Copiar. Abrir no archlinux.org leva à página original no navegador. A busca da barra lateral filtra as notícias pelo título e pelo texto.
 
-As notícias ficam em `$XDG_CACHE_HOME/pacmanager/arch-news-v1.json`, ou `~/.cache/pacmanager/arch-news-v1.json`, por 6 horas. Se a consulta falhar, o cache anterior continua sendo exibido com um aviso; sem cache, o cartão informa que as notícias estão indisponíveis. Apenas o feed é acessado, sem enviar dados do sistema, e nenhum item é baixado além do texto publicado.
+Um item recebe o selo NOVA quando foi publicado depois da última linha `starting full system upgrade` do `/var/log/pacman.log`. Sem essa linha, a referência é a última entrada `upgraded`. Quando o log não pode ser lido, os itens dos últimos 30 dias contam como novos. Títulos que pedem intervenção manual ganham a etiqueta INTERVENÇÃO MANUAL. Itens novos ainda não lidos têm um ponto azul, e a contagem aparece ao lado de Notícias na barra lateral. Abrir um item o marca como lido; Marcar todas como lidas faz o mesmo com todos. A lista de lidas fica em `config.json`, então não volta a aparecer na próxima execução.
+
+Enquanto houver notícias novas não lidas, a aba Atualizações mostra um aviso compacto com o título mais recente: Ler abre a notícia em Notícias e o botão de fechar marca as não lidas como lidas. A confirmação de Atualizar tudo também lembra das notícias não lidas e oferece Ler notícias antes de continuar; a decisão de atualizar continua sendo sua.
+
+As notícias ficam em `$XDG_CACHE_HOME/pacmanager/arch-news-v2.json`, ou `~/.cache/pacmanager/arch-news-v2.json`, por 6 horas; Recarregar consulta o feed na hora. Se a consulta falhar, o cache anterior continua sendo exibido com um aviso; sem cache, a aba informa que as notícias estão indisponíveis. Apenas o feed é acessado, sem enviar dados do sistema, e nenhum item é baixado além do texto publicado.
 
 ## Página do aplicativo
 
@@ -66,12 +71,14 @@ Atualizações individuais dos repositórios usam `pacman -S --needed repositór
 
 ## Manutenção
 
-A aba reúne quatro verificações, carregadas em paralelo:
+A aba reúne quatro verificações, carregadas em paralelo. Cada uma é uma seção recolhível: o cabeçalho resume o resultado (quantos pacotes órfãos e quanto ocupam, o tamanho do cache, quantos arquivos `.pacnew` e a data da última mudança) e mostra um ponto laranja quando algo pede atenção ou uma marca verde quando não há nada a fazer. Clique no cabeçalho, ou use Tab e Enter, para abrir ou fechar a seção. As seções abertas ficam salvas em `config.json`; na primeira vez, todas começam fechadas.
 
 - Pacotes órfãos: dependências que nenhum pacote instalado usa, listadas a partir de `pacman -Qdtq`. Remover órfãos executa `sudo pacman -Rns` com os nomes encontrados.
 - Cache de pacotes: uso de `/var/cache/pacman/pkg` e dos clones do AUR em `~/.cache/yay` e `~/.cache/paru/clone`. Remover versões antigas executa `sudo paccache -r`, que mantém as três versões mais recentes de cada pacote e exige `pacman-contrib`. Remover pacotes não instalados executa `sudo pacman -Sc`. Limpar cache do AUR executa `-Sc` no auxiliar escolhido.
-- Arquivos `.pacnew` e `.pacsave`: listados por `pacdiff -o` quando `pacdiff` está disponível e, sem ele, por uma varredura de `/etc` até cinco níveis. A revisão é manual: compare com o arquivo original e combine as mudanças.
-- Histórico de transações: as últimas 512 KB de `/var/log/pacman.log`, com até 200 entradas agrupadas por data e marcadas como instalado, atualizado ou removido.
+- Arquivos `.pacnew` e `.pacsave`: listados por `pacdiff -o` quando `pacdiff` está disponível e, sem ele, por uma varredura de `/etc` até cinco níveis. A revisão é manual: compare com o arquivo original e combine as mudanças. Cada arquivo tem um botão para copiar o caminho, e o comando `sudo pacdiff` pode ser copiado do rodapé da seção.
+- Histórico de transações: as últimas 512 KB de `/var/log/pacman.log`, com até 200 entradas agrupadas por data e marcadas como instalação, atualização ou remoção. O seletor no topo filtra por tipo, a busca da barra lateral filtra por pacote, e Mostrar mais revela as entradas além das 30 primeiras.
+
+Cada limpeza do cache explica o que faz antes do botão Limpar. Quando falta uma ferramenta, como o `paccache` sem `pacman-contrib` ou um auxiliar do AUR, a linha diz o motivo e o botão fica desativado.
 
 As limpezas abrem o terminal e pedem confirmação, como as demais operações. Nenhum comando é executado sem que você veja a lista de pacotes afetados.
 
@@ -84,7 +91,7 @@ O menu Preferências, no rodapé da barra lateral, reúne:
 - Terminal: automático ou um dos terminais encontrados no sistema.
 - Auxiliar do AUR: automático, `yay` ou `paru`, conforme o que estiver instalado.
 
-As escolhas ficam em `$XDG_CONFIG_HOME/pacmanager/config.json`, ou `~/.config/pacmanager/config.json`, gravadas de forma atômica. O idioma automático segue `LC_ALL`, `LC_MESSAGES` e `LANG`, nessa ordem, usando português quando a locale começa por `pt` e inglês nos demais casos. As opções `--lang pt`, `--lang en` e `--lang system` e as opções `--theme` valem apenas para a execução atual, sem alterar o arquivo de configuração.
+As escolhas ficam em `$XDG_CONFIG_HOME/pacmanager/config.json`, ou `~/.config/pacmanager/config.json`, gravadas de forma atômica. O mesmo arquivo guarda as notícias já lidas (até 200 links) e as seções da Manutenção que você deixou abertas. O idioma automático segue `LC_ALL`, `LC_MESSAGES` e `LANG`, nessa ordem, usando português quando a locale começa por `pt` e inglês nos demais casos. As opções `--lang pt`, `--lang en` e `--lang system` e as opções `--theme` valem apenas para a execução atual, sem alterar o arquivo de configuração.
 
 O terminal automático começa por `$TERMINAL` quando a variável aponta para um executável válido e depois procura, nesta ordem, por `kitty`, `foot`, `ghostty`, `wezterm`, `alacritty`, `konsole`, `xfce4-terminal`, `gnome-terminal` e `xterm`. O auxiliar automático usa `yay` quando ele existe e `paru` como alternativa.
 

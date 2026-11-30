@@ -25,6 +25,15 @@ pub struct Palette {
     pub warning: Color32,
     pub warning_soft: Color32,
     pub error_soft: Color32,
+    /// Texto e glifos de sucesso.
+    #[allow(dead_code)] // Usado pela tela de Manutenção.
+    pub success: Color32,
+    /// Fundo suave de sucesso.
+    #[allow(dead_code)] // Usado pela tela de Manutenção.
+    pub success_soft: Color32,
+    /// Pontos de atenção e o segmento do AUR no cache.
+    #[allow(dead_code)] // Usado pela tela de Manutenção.
+    pub orange: Color32,
 }
 
 fn theme_palette(theme: egui::Theme) -> Palette {
@@ -48,6 +57,9 @@ fn theme_palette(theme: egui::Theme) -> Palette {
             warning: Color32::from_rgb(242, 190, 98),
             warning_soft: Color32::from_rgb(51, 42, 24),
             error_soft: Color32::from_rgb(60, 29, 31),
+            success: Color32::from_rgb(90, 205, 120),
+            success_soft: Color32::from_rgb(24, 48, 32),
+            orange: Color32::from_rgb(255, 159, 10),
         }
     } else {
         Palette {
@@ -69,12 +81,43 @@ fn theme_palette(theme: egui::Theme) -> Palette {
             warning: Color32::from_rgb(146, 88, 0),
             warning_soft: Color32::from_rgb(255, 246, 224),
             error_soft: Color32::from_rgb(253, 236, 236),
+            success: Color32::from_rgb(30, 130, 60),
+            success_soft: Color32::from_rgb(230, 245, 234),
+            orange: Color32::from_rgb(232, 120, 0),
         }
     }
 }
 
 pub fn palette(ctx: &egui::Context) -> Palette {
     theme_palette(ctx.theme())
+}
+
+/// Cor sólida de "sistema" para blocos de ícone, com glifo branco em cima.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tint {
+    Blue,
+    Orange,
+    Indigo,
+    Gray,
+    Green,
+    Red,
+}
+
+/// Preenchimento sólido do tom no tema em uso.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn tint_color(ctx: &egui::Context, tint: Tint) -> Color32 {
+    let dark = ctx.theme() == egui::Theme::Dark;
+    let (light, dark_rgb) = match tint {
+        Tint::Blue => ((0, 122, 255), (10, 132, 255)),
+        Tint::Orange => ((255, 149, 0), (255, 159, 10)),
+        Tint::Indigo => ((88, 86, 214), (94, 92, 230)),
+        Tint::Gray => ((142, 142, 147), (99, 99, 102)),
+        Tint::Green => ((52, 199, 89), (48, 209, 88)),
+        Tint::Red => ((255, 59, 48), (255, 69, 58)),
+    };
+    let (r, g, b) = if dark { dark_rgb } else { light };
+    Color32::from_rgb(r, g, b)
 }
 
 fn preference_path() -> Option<std::path::PathBuf> {
@@ -140,9 +183,19 @@ pub fn install(ctx: &egui::Context) {
                     .or_default()
                     .insert(0, name.into());
             } else {
+                // Noto Sans Bold lacks symbols such as "≥", which Arch news
+                // titles use; without fallbacks they would render as "?".
+                let mut family = vec![name.to_owned()];
+                family.extend(
+                    fonts
+                        .families
+                        .get(&egui::FontFamily::Proportional)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 fonts
                     .families
-                    .insert(egui::FontFamily::Name(name.into()), vec![name.into()]);
+                    .insert(egui::FontFamily::Name(name.into()), family);
             }
         }
     }
@@ -209,6 +262,8 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.scroll.bar_width = 8.0;
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        // Tween deliberado para expandir, recolher e deslizar seleções.
+        style.animation_time = 0.18;
         style
             .text_styles
             .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
@@ -240,31 +295,6 @@ pub fn card_frame(ctx: &egui::Context) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(16, 14))
 }
 
-/// Cabeçalho de cartão: ícone, título e subtítulo à esquerda, ação à direita.
-pub fn section_card_header(
-    ui: &mut egui::Ui,
-    icon: NavIcon,
-    title: &str,
-    subtitle: &str,
-    right: impl FnOnce(&mut egui::Ui),
-) -> Response {
-    let colors = palette(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-        draw_symbol(ui.painter(), rect, icon, colors.blue);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(heading(title, 14.0));
-            if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(12.0).color(colors.secondary));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
-    })
-    .response
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone {
     /// Ação principal: azul preenchido.
@@ -281,6 +311,57 @@ fn hover_mix(ui: &egui::Ui, id: egui::Id, hovered: bool, rest: Color32, hover: C
         .ctx()
         .animate_bool_with_time(id.with("hover_mix"), hovered, 0.12);
     rest.lerp_to_gamma(hover, t)
+}
+
+/// Chave do sinalizador de foco vindo do teclado.
+fn focus_visible_id() -> egui::Id {
+    egui::Id::new("pm_focus_visible")
+}
+
+/// Id estável a partir de qualquer valor hash, sem exigir `Debug`.
+fn salted(id: egui::Id, salt: impl std::hash::Hash) -> egui::Id {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    salt.hash(&mut hasher);
+    id.with(hasher.finish())
+}
+
+/// Guarda se o último evento foi teclado ou ponteiro; chame uma vez por frame,
+/// no topo de `App::ui`, para os anéis de foco só aparecerem no teclado.
+pub fn track_focus_visibility(ctx: &egui::Context) {
+    let (tab, pointer) = ctx.input(|i| {
+        (
+            i.key_pressed(egui::Key::Tab),
+            i.pointer.any_pressed() || i.pointer.any_released(),
+        )
+    });
+    if tab {
+        ctx.data_mut(|d| d.insert_temp(focus_visible_id(), true));
+    } else if pointer {
+        ctx.data_mut(|d| d.insert_temp(focus_visible_id(), false));
+    }
+}
+
+/// Anel de foco de teclado ao redor de `rect`, só quando o foco veio do teclado.
+pub fn focus_ring(
+    ui: &egui::Ui,
+    response: &Response,
+    rect: Rect,
+    radius: impl Into<egui::CornerRadius>,
+) {
+    if !response.has_focus()
+        || !ui
+            .ctx()
+            .data(|d| d.get_temp(focus_visible_id()).unwrap_or(false))
+    {
+        return;
+    }
+    ui.painter().rect_stroke(
+        rect.expand(2.0),
+        radius,
+        Stroke::new(2.0, palette(ui.ctx()).blue.gamma_multiply(0.6)),
+        egui::StrokeKind::Middle,
+    );
 }
 
 pub fn pill(ui: &mut egui::Ui, label: &str, enabled: bool, primary: bool) -> Response {
@@ -368,6 +449,7 @@ pub fn pill_tone(
         painter
             .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
             .galley(rect.center() - galley.size() * 0.5, galley, color);
+        focus_ring(ui, &response, rect, 14);
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
@@ -429,6 +511,7 @@ pub fn pill_toggle(
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
         });
+        focus_ring(ui, &response, rect, 14);
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
@@ -473,6 +556,7 @@ pub fn subtle_button(ui: &mut egui::Ui, label: &str, accent: bool) -> Response {
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, text_color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    focus_ring(ui, &response, rect, 12);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -544,6 +628,7 @@ pub fn small_pill(ui: &mut egui::Ui, label: &str, enabled: bool, active: bool) -
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label)
         });
+        focus_ring(ui, &response, rect, 12);
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
@@ -578,6 +663,7 @@ pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(label.into(), font, text);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, text);
+    focus_ring(ui, &response, rect, 15);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -785,6 +871,7 @@ fn filter_button_impl(
     }
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    focus_ring(ui, &response, background, 6);
     let hint = if active {
         active_tooltip.unwrap_or(label)
     } else {
@@ -835,6 +922,7 @@ pub fn sidebar_button(ui: &mut egui::Ui, icon: NavIcon, label: &str) -> Response
         color,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    focus_ring(ui, &response, rect, 8);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -872,6 +960,7 @@ pub fn menu_item(ui: &mut egui::Ui, label: &str, checked: bool) -> Response {
         egui::FontId::proportional(13.0),
         colors.text,
     );
+    focus_ring(ui, &response, rect, 6);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -891,6 +980,500 @@ pub fn badge(ui: &mut egui::Ui, text: &str, emphasized: bool) -> Response {
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, color);
     response
+}
+
+/// Bloco quadrado com cantos arredondados e glifo branco, para cabeçalhos.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn icon_tile(ui: &mut egui::Ui, icon: NavIcon, tint: Tint, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let fill = tint_color(ui.ctx(), tint);
+    let top = fill.lerp_to_gamma(Color32::WHITE, 0.1);
+    gradient_rect(ui.painter(), rect, size * 0.24, |_, y| {
+        top.lerp_to_gamma(fill, y.clamp(0.0, 1.0))
+    });
+    draw_symbol(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.56)),
+        icon,
+        Color32::WHITE,
+    );
+    response
+}
+
+/// Estado curto de uma linha: texto, atenção, sucesso ou carregando.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub enum Status<'a> {
+    Text(&'a str),
+    Attention(&'a str),
+    Success(&'a str),
+    Loading(&'a str),
+}
+
+/// Glifo opcional seguido do texto, na ordem visual pedida.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn status_label(ui: &mut egui::Ui, status: Status) -> Response {
+    let colors = palette(ui.ctx());
+    let (text, kind) = match status {
+        Status::Text(text) => (text, 0_u8),
+        Status::Attention(text) => (text, 1),
+        Status::Success(text) => (text, 2),
+        Status::Loading(text) => (text, 3),
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let galley = ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(12.5),
+            colors.secondary,
+        );
+        let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+        ui.painter().galley(rect.min, galley, colors.secondary);
+        match kind {
+            1 => {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 3.5, colors.orange);
+            }
+            2 => {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 7.0, tint_color(ui.ctx(), Tint::Green));
+                let at = |x: f32, y: f32| rect.min + egui::vec2(x * 14.0, y * 14.0);
+                ui.painter().add(egui::Shape::line(
+                    vec![at(0.28, 0.52), at(0.44, 0.68), at(0.72, 0.34)],
+                    Stroke::new(1.6, Color32::WHITE),
+                ));
+            }
+            3 => {
+                ui.add(egui::Spinner::new().size(13.0));
+            }
+            _ => {}
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+        response
+    })
+    .inner
+}
+
+/// Botão circular de 28 px com glifo e dica, para ações de linha.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn icon_button(ui: &mut egui::Ui, icon: NavIcon, tooltip: &str) -> Response {
+    let colors = palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        colors.nav_selected
+    } else {
+        hover_mix(
+            ui,
+            response.id,
+            response.hovered(),
+            Color32::TRANSPARENT,
+            colors.nav_hover,
+        )
+    };
+    ui.painter().circle_filled(rect.center(), 14.0, fill);
+    let color = if response.hovered() {
+        colors.text
+    } else {
+        colors.secondary
+    };
+    draw_symbol(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+        icon,
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    focus_ring(ui, &response, rect, 14);
+    response
+        .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Coluna de 10 px com o ponto azul de item não lido.
+#[allow(dead_code)] // Usado pela tela de Notícias.
+pub fn unread_dot(ui: &mut egui::Ui, unread: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    if unread {
+        ui.painter()
+            .circle_filled(rect.center(), 4.0, palette(ui.ctx()).blue);
+    }
+    response
+}
+
+/// Tempo em que a cápsula mostra a confirmação de cópia, em segundos.
+const COPY_FEEDBACK: f64 = 1.5;
+
+/// Largura estável da cápsula de cópia, com o maior dos dois rótulos.
+fn copy_button_width(ui: &egui::Ui, label: &str, copied_label: &str) -> f32 {
+    let font = bold_font(11.5);
+    let widest = [label, copied_label].iter().fold(0.0_f32, |widest, text| {
+        widest.max(
+            ui.painter()
+                .layout_no_wrap((*text).to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x,
+        )
+    });
+    widest + 36.0
+}
+
+/// Cápsula de cópia com glifo e confirmação temporária, de largura estável.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn copy_button(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    text: &str,
+    label: &str,
+    copied_label: &str,
+) -> Response {
+    let colors = palette(ui.ctx());
+    let id = salted(ui.id(), id_salt);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(copy_button_width(ui, label, copied_label), 24.0),
+        egui::Sense::click(),
+    );
+    let now = ui.input(|i| i.time);
+    let clicked_at = ui.data(|d| d.get_temp::<f64>(id));
+    let mut copied = clicked_at.is_some_and(|at| now - at < COPY_FEEDBACK);
+    if response.clicked() {
+        ui.ctx().copy_text(text.to_owned());
+        ui.data_mut(|d| d.insert_temp(id, now));
+        copied = true;
+    }
+    if let Some(at) = ui.data(|d| d.get_temp::<f64>(id)) {
+        let remaining = at + COPY_FEEDBACK - now;
+        if remaining > 0.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        }
+    }
+    let fill = hover_mix(
+        ui,
+        response.id,
+        response.hovered(),
+        Color32::TRANSPARENT,
+        colors.accent_soft,
+    );
+    ui.painter().rect_filled(rect, 12, fill);
+    let color = if copied { colors.success } else { colors.blue };
+    draw_symbol(
+        ui.painter(),
+        Rect::from_center_size(
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            Vec2::splat(12.0),
+        ),
+        if copied {
+            NavIcon::Check
+        } else {
+            NavIcon::Copy
+        },
+        color,
+    );
+    let font = bold_font(11.5);
+    let galley = ui.painter().layout_no_wrap(
+        if copied { copied_label } else { label }.to_owned(),
+        font,
+        color,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    focus_ring(ui, &response, rect, 12);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Bloco de comando com fonte monoespaçada e botão de copiar no canto.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn code_block(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    code: &str,
+    copy: &str,
+    copied: &str,
+) -> Response {
+    let colors = palette(ui.ctx());
+    let button_width = copy_button_width(ui, copy, copied);
+    egui::Frame::new()
+        .fill(colors.control)
+        .stroke(Stroke::new(1.0, colors.separator))
+        .corner_radius(8)
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 10,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let text_width = (ui.available_width() - button_width - 10.0).max(60.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(text_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_width);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(code)
+                                    .monospace()
+                                    .size(12.5)
+                                    .color(colors.text),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    },
+                );
+                copy_button(ui, id_salt, code, copy, copied);
+            });
+        })
+        .response
+}
+
+/// Controle segmentado com polegar animado entre as opções.
+#[allow(dead_code)] // Usado pela tela de Manutenção.
+pub fn segmented_control(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    labels: &[&str],
+    selected: &mut usize,
+) -> Response {
+    let colors = palette(ui.ctx());
+    let dark = ui.visuals().dark_mode;
+    let font = egui::FontId::proportional(12.5);
+    let widest = labels.iter().fold(0.0_f32, |widest, label| {
+        widest.max(
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), colors.text)
+                .size()
+                .x,
+        )
+    });
+    let segment = widest + 24.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(segment * labels.len() as f32 + 4.0, 28.0),
+        egui::Sense::hover(),
+    );
+    let id = salted(ui.id(), id_salt);
+    let mut response = response;
+    ui.painter().rect_filled(rect, 8, colors.control);
+    let slide = ui
+        .ctx()
+        .animate_value_with_time(id.with("thumb"), *selected as f32, 0.18);
+    let thumb_fill = if dark {
+        colors.nav_selected
+    } else {
+        colors.background
+    };
+    let thumb = Rect::from_min_size(
+        egui::pos2(rect.left() + 2.0 + slide * segment, rect.top() + 2.0),
+        egui::vec2(segment, 24.0),
+    );
+    ui.painter().rect_filled(thumb, 6, thumb_fill);
+    ui.painter().rect_stroke(
+        thumb,
+        6,
+        Stroke::new(1.0, colors.separator),
+        egui::StrokeKind::Inside,
+    );
+    for (index, label) in labels.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            egui::pos2(rect.left() + 2.0 + index as f32 * segment, rect.top() + 2.0),
+            egui::vec2(segment, 24.0),
+        );
+        let cell_response = ui.interact(cell, id.with(("segment", index)), egui::Sense::click());
+        if cell_response.clicked() {
+            *selected = index;
+            response.mark_changed();
+        }
+        let active = index == *selected;
+        let color = if active || cell_response.hovered() {
+            colors.text
+        } else {
+            colors.secondary
+        };
+        let galley = ui.painter().layout_no_wrap(
+            (*label).to_owned(),
+            if active {
+                bold_font(12.5)
+            } else {
+                font.clone()
+            },
+            color,
+        );
+        ui.painter()
+            .galley(cell.center() - galley.size() * 0.5, galley, color);
+        cell_response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, *label)
+        });
+        focus_ring(ui, &cell_response, cell, 6);
+        let _ = cell_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// Resultado de `disclosure_card`: o cabeçalho e o pedido de alternância.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub struct Disclosure {
+    /// Resposta do cabeçalho clicável (hover, foco e cliques).
+    pub header: Response,
+    /// Verdadeiro no frame em que o cabeçalho foi ativado.
+    pub toggled: bool,
+}
+
+/// Cartão arredondado cujo cabeçalho alterna um corpo animado.
+/// `open` pertence ao chamador: inverta-o quando `toggled` for verdadeiro.
+#[allow(dead_code)] // Usado pelas telas de Manutenção e Notícias.
+pub fn disclosure_card(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    open: bool,
+    expandable: bool,
+    header: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui),
+) -> Disclosure {
+    let colors = palette(ui.ctx());
+    egui::Frame::new()
+        .fill(colors.card)
+        .corner_radius(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // The divider must touch the header: no item spacing between the
+            // header and the body. The body gets the caller's spacing back.
+            let item_spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let width = ui.available_width();
+            let top = ui.available_rect_before_wrap().min;
+            let (pad_x, pad_y, min_height) = (14.0, 12.0, 60.0);
+            let chevron_width = if expandable { 28.0 } else { 0.0 };
+            let content_width = (width - 2.0 * pad_x - chevron_width).max(0.0);
+            let background = ui.painter().add(egui::Shape::Noop);
+            let mut header_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(id.with("header"))
+                    .max_rect(Rect::from_min_size(
+                        top + egui::vec2(pad_x, pad_y),
+                        egui::vec2(content_width, min_height - 2.0 * pad_y),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            header_ui.style_mut().interaction.selectable_labels = false;
+            header(&mut header_ui);
+            let height = min_height.max(header_ui.min_rect().height() + 2.0 * pad_y);
+            let header_rect = Rect::from_min_size(top, egui::vec2(width, height));
+            ui.advance_cursor_after_rect(header_rect);
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                id.with("body"),
+                open,
+            );
+            state.set_open(open);
+            let openness = if expandable {
+                state.openness(ui.ctx())
+            } else {
+                0.0
+            };
+            let response = ui.interact(
+                header_rect,
+                id,
+                if expandable {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            let radius = if open || openness > 0.0 {
+                egui::CornerRadius {
+                    nw: 12,
+                    ne: 12,
+                    sw: 0,
+                    se: 0,
+                }
+            } else {
+                egui::CornerRadius::same(12)
+            };
+            let hover = ui.ctx().animate_bool_with_time(
+                id.with("header_hover"),
+                expandable && response.hovered(),
+                0.12,
+            );
+            if hover > 0.0 {
+                let hovered = colors.card.lerp_to_gamma(colors.text, 0.05);
+                let pressed = colors.card.lerp_to_gamma(colors.text, 0.09);
+                let target = if response.is_pointer_button_down_on() {
+                    pressed
+                } else {
+                    hovered
+                };
+                ui.painter().set(
+                    background,
+                    egui::epaint::RectShape::new(
+                        header_rect,
+                        radius,
+                        colors.card.lerp_to_gamma(target, hover),
+                        Stroke::NONE,
+                        egui::StrokeKind::Inside,
+                    ),
+                );
+            }
+            if expandable {
+                chevron(
+                    ui.painter(),
+                    egui::pos2(header_rect.right() - 21.0, header_rect.center().y),
+                    12.0,
+                    openness,
+                    if response.hovered() {
+                        colors.text
+                    } else {
+                        colors.secondary
+                    },
+                );
+            }
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, label)
+            });
+            focus_ring(ui, &response, header_rect, radius);
+            let header = if expandable {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand)
+            } else {
+                response
+            };
+            let toggled = expandable && header.clicked();
+            if expandable {
+                state.set_open(open);
+                state.show_body_unindented(ui, |ui| {
+                    let (line, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().hline(
+                        egui::Rangef::new(line.left() + pad_x, line.right() - pad_x),
+                        line.top(),
+                        Stroke::new(1.0, colors.separator),
+                    );
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: 14,
+                            right: 14,
+                            top: 12,
+                            bottom: 14,
+                        })
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = item_spacing;
+                            ui.set_width(ui.available_width());
+                            body(ui);
+                        });
+                });
+            }
+            Disclosure { header, toggled }
+        })
+        .inner
 }
 
 #[derive(Clone, Copy)]
@@ -1094,6 +1677,7 @@ pub fn back_button_labeled(ui: &mut egui::Ui, label: &str) -> Response {
         galley,
         colors.blue,
     );
+    focus_ring(ui, &response, rect, 14);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1134,6 +1718,7 @@ pub fn link_button(ui: &mut egui::Ui, label: &str) -> Response {
         colors.blue,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, label));
+    focus_ring(ui, &response, rect, 10);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1212,6 +1797,9 @@ pub fn identity_color(name: &str) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Glifos de linha desenhados no quadrado unitário.
+/// Os ícones novos entram com as telas de Manutenção e Notícias.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum NavIcon {
     Discover,
@@ -1228,6 +1816,16 @@ pub enum NavIcon {
     ExternalLink,
     News,
     Trash,
+    Package,
+    Archive,
+    Document,
+    Clock,
+    Copy,
+    Close,
+    Plus,
+    Minus,
+    ArrowUp,
+    Chevron,
 }
 
 pub fn line_icon(ui: &mut egui::Ui, kind: NavIcon, size: f32) -> Response {
@@ -1399,7 +1997,114 @@ fn draw_symbol(p: &egui::Painter, rect: Rect, kind: NavIcon, color: Color32) {
             line(&[(0.42, 0.42), (0.45, 0.74)]);
             line(&[(0.58, 0.42), (0.55, 0.74)]);
         }
+        NavIcon::Package => {
+            // Caixa isométrica: silhueta hexagonal e as três arestas internas.
+            line(&[
+                (0.5, 0.08),
+                (0.9, 0.31),
+                (0.9, 0.69),
+                (0.5, 0.92),
+                (0.1, 0.69),
+                (0.1, 0.31),
+                (0.5, 0.08),
+            ]);
+            line(&[(0.5, 0.5), (0.5, 0.08)]);
+            line(&[(0.5, 0.5), (0.9, 0.69)]);
+            line(&[(0.5, 0.5), (0.1, 0.69)]);
+        }
+        NavIcon::Archive => {
+            // Caixa de armazenamento: tampa em cima, corpo e puxador no meio.
+            p.rect_stroke(
+                Rect::from_min_max(at(0.1, 0.2), at(0.9, 0.38)),
+                2,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(at(0.17, 0.38), at(0.83, 0.85)),
+                1,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            line(&[(0.38, 0.56), (0.62, 0.56)]);
+        }
+        NavIcon::Document => {
+            // Página com o canto dobrado e duas linhas de texto.
+            line(&[
+                (0.22, 0.1),
+                (0.62, 0.1),
+                (0.78, 0.28),
+                (0.78, 0.9),
+                (0.22, 0.9),
+                (0.22, 0.1),
+            ]);
+            line(&[(0.62, 0.1), (0.62, 0.28), (0.78, 0.28)]);
+            line(&[(0.33, 0.5), (0.67, 0.5)]);
+            line(&[(0.33, 0.66), (0.56, 0.66)]);
+        }
+        NavIcon::Clock => {
+            // Relógio com os ponteiros em 12 e em 3.
+            p.circle_stroke(at(0.5, 0.5), rect.width() * 0.4, stroke);
+            line(&[(0.5, 0.5), (0.5, 0.24)]);
+            line(&[(0.5, 0.5), (0.74, 0.5)]);
+        }
+        NavIcon::Copy => {
+            // Duas folhas sobrepostas, a de trás deslocada para cima e à esquerda.
+            line(&[(0.62, 0.12), (0.12, 0.12), (0.12, 0.62)]);
+            p.rect_stroke(
+                Rect::from_min_max(at(0.3, 0.3), at(0.88, 0.88)),
+                2,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        NavIcon::Close => {
+            line(&[(0.28, 0.28), (0.72, 0.72)]);
+            line(&[(0.72, 0.28), (0.28, 0.72)]);
+        }
+        NavIcon::Plus => {
+            line(&[(0.5, 0.24), (0.5, 0.76)]);
+            line(&[(0.24, 0.5), (0.76, 0.5)]);
+        }
+        NavIcon::Minus => {
+            line(&[(0.24, 0.5), (0.76, 0.5)]);
+        }
+        NavIcon::ArrowUp => {
+            line(&[(0.5, 0.84), (0.5, 0.18)]);
+            line(&[(0.26, 0.42), (0.5, 0.18), (0.74, 0.42)]);
+        }
+        NavIcon::Chevron => {
+            line(&[(0.38, 0.2), (0.66, 0.5), (0.38, 0.8)]);
+        }
     }
+}
+
+/// Chevron de 16 px que gira de 0 (apontando à direita) a 1 (para baixo).
+#[allow(dead_code)] // Usado pelos cartões de Manutenção e Notícias.
+pub fn chevron(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    size: f32,
+    openness: f32,
+    color: Color32,
+) {
+    let angle = openness.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+    let (sin, cos) = angle.sin_cos();
+    let points: Vec<egui::Pos2> = [(-0.24, -0.42), (0.24, 0.0), (-0.24, 0.42)]
+        .iter()
+        .map(|&(x, y)| {
+            let offset = egui::vec2(x * size, y * size);
+            center
+                + egui::vec2(
+                    offset.x * cos - offset.y * sin,
+                    offset.x * sin + offset.y * cos,
+                )
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        Stroke::new((size / 7.0).clamp(1.3, 2.0), color),
+    ));
 }
 
 fn pacman_shapes(rect: Rect, color: Color32, background: Color32) -> [egui::Shape; 2] {
@@ -1499,6 +2204,20 @@ pub fn monogram(painter: &egui::Painter, rect: Rect, package: &Package) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bold_titles_fall_back_to_fonts_with_math_symbols() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        // Real Arch news titles use "≥", which Noto Sans Bold does not draw.
+        let symbols = "≥ ≤";
+        assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&bold_font(14.0), symbols)));
+        assert!(
+            ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::proportional(13.0), symbols))
+        );
+    }
 
     fn hover_cursor(enabled: bool) -> egui::CursorIcon {
         let ctx = egui::Context::default();
@@ -1769,6 +2488,16 @@ mod tests {
             (NavIcon::ExternalLink, 3),
             (NavIcon::News, 4),
             (NavIcon::Trash, 5),
+            (NavIcon::Package, 4),
+            (NavIcon::Archive, 3),
+            (NavIcon::Document, 4),
+            (NavIcon::Clock, 3),
+            (NavIcon::Copy, 2),
+            (NavIcon::Close, 2),
+            (NavIcon::Plus, 2),
+            (NavIcon::Minus, 1),
+            (NavIcon::ArrowUp, 2),
+            (NavIcon::Chevron, 1),
         ];
         for preference in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
             set_theme(&ctx, preference, false).unwrap();
@@ -1862,35 +2591,6 @@ mod tests {
     }
 
     #[test]
-    fn section_card_header_draws_icon_title_and_action() {
-        let ctx = egui::Context::default();
-        install(&ctx);
-        let mut header = Rect::NOTHING;
-        let frame = card_frame(&ctx);
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            frame.show(ui, |ui| {
-                header = section_card_header(
-                    ui,
-                    NavIcon::Maintenance,
-                    "Manutenção",
-                    "Limpeza de órfãos e cache",
-                    |ui| {
-                        small_pill(ui, "Na fila", true, true);
-                    },
-                )
-                .rect;
-            });
-        });
-        output.textures_delta.clear();
-        assert!(header.width() > 0.0);
-        assert!(
-            output.shapes.len() >= 3,
-            "header drew {} shapes",
-            output.shapes.len()
-        );
-    }
-
-    #[test]
     fn filter_button_labeled_keeps_selection_clickable() {
         let ctx = egui::Context::default();
         install(&ctx);
@@ -1955,5 +2655,255 @@ mod tests {
             assert!(!chip_dep.sense.senses_click());
         });
         initial.textures_delta.clear();
+    }
+
+    /// Resultado de um frame do cartão de divulgação nos testes.
+    struct CardRun {
+        height: f32,
+        header: Rect,
+        toggled: bool,
+        bodies: usize,
+    }
+
+    fn run_card(
+        ctx: &egui::Context,
+        id: egui::Id,
+        open: bool,
+        expandable: bool,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> CardRun {
+        let mut run = CardRun {
+            height: 0.0,
+            header: Rect::NOTHING,
+            toggled: false,
+            bodies: 0,
+        };
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut card = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                    egui::pos2(20.0, 20.0),
+                    egui::vec2(560.0, 560.0),
+                )));
+                let mut bodies = 0;
+                let disclosure = disclosure_card(
+                    &mut card,
+                    id,
+                    "Pacotes órfãos",
+                    open,
+                    expandable,
+                    |ui| {
+                        icon_tile(ui, NavIcon::Package, Tint::Orange, 32.0);
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::Label::new(heading("Pacotes órfãos", 14.0)).selectable(false),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("Dependências sem dono")
+                                        .size(12.5)
+                                        .color(palette(ui.ctx()).secondary),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    },
+                    |ui| {
+                        bodies += 1;
+                        ui.label("três pacotes órfãos");
+                    },
+                );
+                run.header = disclosure.header.rect;
+                run.toggled = disclosure.toggled;
+                run.height = card.min_rect().height();
+                run.bodies = bodies;
+            },
+        );
+        output.textures_delta.clear();
+        run
+    }
+
+    fn click_events(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        vec![
+            vec![egui::Event::PointerMoved(pos)],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ]
+    }
+
+    #[test]
+    fn disclosure_card_grows_when_it_opens_and_shrinks_when_it_closes() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let id = egui::Id::new("disclosure_height");
+        let mut time = 0.0;
+        let collapsed = run_card(&ctx, id, false, true, time, vec![]);
+        assert!(collapsed.header.height() >= 60.0);
+        assert_eq!(collapsed.bodies, 0);
+        for _ in 0..6 {
+            time += 0.05;
+            run_card(&ctx, id, true, true, time, vec![]);
+        }
+        let expanded = run_card(&ctx, id, true, true, time + 0.4, vec![]);
+        assert!(
+            collapsed.height < expanded.height,
+            "{} < {}",
+            collapsed.height,
+            expanded.height
+        );
+        assert!(expanded.bodies >= 1);
+        time += 0.45;
+        run_card(&ctx, id, false, true, time, vec![]);
+        let reclosed = run_card(&ctx, id, false, true, time + 0.6, vec![]);
+        assert!((reclosed.height - collapsed.height).abs() < 0.5);
+    }
+
+    #[test]
+    fn disclosure_header_click_reports_the_toggle() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let id = egui::Id::new("disclosure_click");
+        let first = run_card(&ctx, id, false, true, 0.0, vec![]);
+        let pos = first.header.center();
+        let mut time = 0.0;
+        let mut toggles = Vec::new();
+        for events in click_events(pos) {
+            time += 0.02;
+            toggles.push(run_card(&ctx, id, false, true, time, events).toggled);
+        }
+        assert_eq!(toggles, vec![false, false, true]);
+    }
+
+    #[test]
+    fn fixed_disclosure_never_toggles_and_skips_the_body() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let id = egui::Id::new("disclosure_fixed");
+        let first = run_card(&ctx, id, false, false, 0.0, vec![]);
+        let pos = first.header.center();
+        let mut time = 0.0;
+        for events in click_events(pos) {
+            time += 0.02;
+            let run = run_card(&ctx, id, false, false, time, events);
+            assert!(!run.toggled);
+            assert_eq!(run.bodies, 0);
+            assert_eq!(run.height, first.height);
+        }
+    }
+
+    #[test]
+    fn segmented_control_click_selects_the_third_segment() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let labels = ["Todas", "Instalações", "Atualizações"];
+        let mut selected = 0_usize;
+        let mut rect = Rect::NOTHING;
+        let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+            rect = segmented_control(ui, "filtro", &labels, &mut selected).rect;
+        });
+        initial.textures_delta.clear();
+        assert_eq!(rect.height(), 28.0);
+        let segment = (rect.width() - 4.0) / 3.0;
+        let target = egui::pos2(rect.left() + 2.0 + 2.5 * segment, rect.center().y);
+        click_at(&ctx, target, |ui| {
+            segmented_control(ui, "filtro", &labels, &mut selected);
+        });
+        assert_eq!(selected, 2);
+    }
+
+    fn shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    shape_texts(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn copy_button_copies_the_text_and_confirms_before_reverting() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut rect = Rect::NOTHING;
+        let mut initial = ctx.run_ui(egui::RawInput::default(), |ui| {
+            rect = copy_button(ui, "comando", "sudo pacdiff", "Copiar", "Copiado").rect;
+        });
+        initial.textures_delta.clear();
+        assert_eq!(rect.height(), 24.0);
+        let pos = rect.center();
+        let mut time = 0.0;
+        let mut commands = Vec::new();
+        for events in click_events(pos) {
+            time += 0.02;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    copy_button(ui, "comando", "sudo pacdiff", "Copiar", "Copiado");
+                },
+            );
+            output.textures_delta.clear();
+            commands.extend(output.platform_output.commands.clone());
+        }
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                egui::OutputCommand::CopyText(text) if text == "sudo pacdiff"
+            )),
+            "{commands:?}"
+        );
+        let later = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time + 0.3),
+                ..Default::default()
+            },
+            |ui| {
+                copy_button(ui, "comando", "sudo pacdiff", "Copiar", "Copiado");
+            },
+        );
+        let mut labels = Vec::new();
+        for clipped in &later.shapes {
+            shape_texts(&clipped.shape, &mut labels);
+        }
+        assert!(labels.iter().any(|label| label == "Copiado"), "{labels:?}");
+        let settled = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time + 2.0),
+                ..Default::default()
+            },
+            |ui| {
+                copy_button(ui, "comando", "sudo pacdiff", "Copiar", "Copiado");
+            },
+        );
+        let mut labels = Vec::new();
+        for clipped in &settled.shapes {
+            shape_texts(&clipped.shape, &mut labels);
+        }
+        assert!(labels.iter().any(|label| label == "Copiar"), "{labels:?}");
     }
 }

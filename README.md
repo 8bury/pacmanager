@@ -22,10 +22,10 @@ Encontre aplicativos, consulte os pacotes instalados e acompanhe as atualizaçõ
 - Buscar pacotes oficiais e incluir resultados do AUR, que também entram na ordenação por relevância.
 - Ver aplicativos instalados, com a opção de mostrar bibliotecas e componentes do sistema.
 - Abrir a página de um aplicativo com tamanhos de download e instalação, licença, mantenedor, site oficial, dependências, dependências reversas, capturas de tela do AppStream e o botão Abrir nos aplicativos instalados.
-- Consultar atualizações com `checkupdates`, sem sudo, e ler as notícias do Arch publicadas depois da última atualização do sistema.
+- Consultar atualizações com `checkupdates`, sem sudo, e ler as notícias do Arch na íntegra em uma aba própria, com os comandos prontos para copiar e um aviso das notícias não lidas antes de atualizar.
 - Avaliar pacotes do AUR com avisos de pacote desatualizado ou órfão, votos, popularidade, última atualização e links para a página no AUR e o PKGBUILD.
 - Instalar, remover e atualizar pacotes pelo terminal, com remoção limpa (`pacman -Rs`) e uma fila que reúne várias ações em uma única janela.
-- Cuidar da manutenção do sistema em uma aba própria: pacotes órfãos, cache do pacman e do AUR, arquivos `.pacnew` e `.pacsave` e o histórico do `pacman.log`.
+- Cuidar da manutenção do sistema em uma aba própria, com seções recolhíveis que resumem cada verificação: pacotes órfãos, cache do pacman e do AUR, arquivos `.pacnew` e `.pacsave` e o histórico do `pacman.log`.
 - Alternar entre os temas claro, escuro e do sistema e entre português e inglês. As preferências ficam salvas.
 - Experimentar a interface no modo de demonstração, sem alterar pacotes.
 
@@ -103,12 +103,13 @@ pacmanager --demo --theme dark
 pacmanager --demo --lang en
 pacmanager --demo --demo-app firefox
 pacmanager --demo --demo-tab updates
-pacmanager --demo --demo-tab maintenance
+pacmanager --demo --demo-tab news --demo-expand news1
+pacmanager --demo --demo-tab maintenance --demo-expand orphans,history
 pacmanager --demo --demo-search editor
 pacmanager --demo --demo-app gimp --demo-confirm
 ```
 
-`--demo-confirm` abre a confirmação da ação principal do aplicativo aberto ou, sem aplicativo, a da atualização completa.
+`--demo-confirm` abre a confirmação da ação principal do aplicativo aberto ou, sem aplicativo, a da atualização completa. `--demo-expand` abre seções na prévia, separadas por vírgula: `orphans`, `cache`, `pacnew` e `history` na Manutenção e `news1`, `news2`... na ordem das notícias.
 
 Ao executar pelo Cargo, passe os argumentos depois de `--`:
 
@@ -122,7 +123,7 @@ Use `--theme light`, `--theme dark` ou `--theme system` para escolher a aparênc
 
 As consultas rodam em segundo plano. Instalações, remoções e atualizações abrem um terminal para você conferir o comando, autenticar e confirmar as mudanças. O PacManager não armazena senhas nem responde aos prompts automaticamente. As ações marcadas na fila rodam em sequência, em uma única janela de terminal.
 
-A lista de atualizações usa `checkupdates` quando ele está instalado, sem sudo e sem tocar nas bases locais; sem `pacman-contrib`, ela lê as bases locais com `pacman -Qu`. A aba Atualizações também mostra as notícias do Arch publicadas depois da última atualização registrada no `/var/log/pacman.log`.
+A lista de atualizações usa `checkupdates` quando ele está instalado, sem sudo e sem tocar nas bases locais; sem `pacman-contrib`, ela lê as bases locais com `pacman -Qu`. As notícias do Arch ficam na aba Notícias. Enquanto houver notícias publicadas depois da última atualização registrada no `/var/log/pacman.log` que você ainda não leu, a aba Atualizações e a confirmação de Atualizar tudo mostram um aviso.
 
 Prefira **Atualizar sistema completo** para manter o sistema sincronizado. As atualizações individuais usam as bases locais, sem sincronizá-las. Consulte o [guia de uso](docs/usage.md) para os comandos executados, as limitações e os detalhes do catálogo e cache.
 
@@ -170,7 +171,7 @@ bash scripts/headless.sh COMANDO   # qualquer outro comando com janela
 | `src/icons.rs` | Ícones locais e entradas de desktop |
 | `src/maintenance.rs` | Órfãos, cache, `.pacnew` e histórico do pacman |
 | `src/model.rs` | Modelos de pacotes |
-| `src/news.rs` | Notícias do Arch e data da última atualização |
+| `src/news.rs` | Notícias do Arch, texto completo dos artigos e data da última atualização |
 | `src/search.rs` | Ordenação dos resultados da busca |
 
 Encontrou um erro? [Abra uma issue](https://github.com/8bury/pacmanager/issues) com a versão do PacManager, sua distribuição, o terminal usado e os passos para reproduzir. Contribuições são bem-vindas.

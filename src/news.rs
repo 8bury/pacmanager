@@ -18,16 +18,22 @@ const LIMIT: usize = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 10;
 const SUMMARY_CHARS: usize = 220;
 const RECENT_SECONDS: i64 = 30 * 24 * 60 * 60;
-/// Entities decoded after HTML tags are stripped. `&amp;` stays last so that a
-/// doubly escaped ampersand is not turned into markup.
-const ENTITIES: &[(&str, &str)] = &[
-    ("&lt;", "<"),
-    ("&gt;", ">"),
-    ("&quot;", "\""),
-    ("&#39;", "'"),
-    ("&apos;", "'"),
-    ("&nbsp;", " "),
-    ("&amp;", "&"),
+/// Named entities decoded from the article HTML. Numeric ones (`&#8805;` and
+/// `&#x2265;`) are decoded by `decode_entity_at`.
+const ENTITIES: &[(&str, char)] = &[
+    ("lt", '<'),
+    ("gt", '>'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("nbsp", ' '),
+    ("amp", '&'),
+];
+/// Titles carrying one of these phrases ask for manual steps before upgrading.
+const INTERVENTION: &[&str] = &[
+    "manual intervention",
+    "intervention required",
+    "requires manual",
+    "manual step",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -37,6 +43,10 @@ pub struct NewsItem {
     pub published: String,
     pub timestamp: i64,
     pub summary: String,
+    /// Article blocks parsed from the feed description; empty when the feed
+    /// only carries a summary.
+    #[serde(default)]
+    pub body: Vec<NewsBlock>,
     pub is_new: bool,
 }
 #[derive(Clone, Debug, Default)]
@@ -46,13 +56,48 @@ pub struct NewsFeed {
     pub warning: Option<String>,
 }
 
+/// A run of text with a single inline style, as parsed from an article.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NewsSpan {
+    pub text: String,
+    #[serde(default)]
+    pub code: bool,
+    #[serde(default)]
+    pub strong: bool,
+    #[serde(default)]
+    pub emphasis: bool,
+    /// Only http(s) targets are kept.
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+/// One block of an Arch news article.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NewsBlock {
+    Paragraph(Vec<NewsSpan>),
+    ListItem(Vec<NewsSpan>),
+    /// `<pre>` content, or a paragraph whose only content is one code span
+    /// (a command to run). Keeps the line breaks of `<pre>`.
+    Code(String),
+}
+
 pub fn load() -> Result<NewsFeed, String> {
+    load_with(false)
+}
+
+/// Same as `load`, but always tries the network before falling back to the
+/// cache, so the Reload button can bypass the six hour window.
+pub fn refresh() -> Result<NewsFeed, String> {
+    load_with(true)
+}
+
+fn load_with(force: bool) -> Result<NewsFeed, String> {
     let path = cache_path();
     let old = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Vec<NewsItem>>(&bytes).ok());
     let (mut items, warning) = match old {
-        Some(cached) if is_fresh(&path) => (cached, None),
+        Some(cached) if !force && is_fresh(&path) => (cached, None),
         old => match fetch() {
             Ok(items) => {
                 let mut warning = None;
@@ -100,12 +145,14 @@ pub fn parse_rss(xml: &str) -> Result<Vec<NewsItem>, String> {
             Some(timestamp) => (timestamp, format_date(timestamp)),
             None => (0, raw_date.trim().to_string()),
         };
+        let description = element_text(&node, "description");
         items.push(NewsItem {
             title: collapse(&decode_entities(&element_text(&node, "title"))),
             link,
             published,
             timestamp,
-            summary: summary_text(&element_text(&node, "description")),
+            summary: summary_text(&description),
+            body: parse_article(&description),
             is_new: false,
         });
     }
@@ -114,6 +161,33 @@ pub fn parse_rss(xml: &str) -> Result<Vec<NewsItem>, String> {
     }
     items.sort_by_key(|item| Reverse(item.timestamp));
     Ok(items)
+}
+
+/// Converts the article HTML of a feed item into blocks the interface renders.
+///
+/// Tolerant by design: unknown tags are ignored, unbalanced ones never panic
+/// and relative link targets keep their text without the link.
+pub fn parse_article(html: &str) -> Vec<NewsBlock> {
+    let mut article = Article::default();
+    let mut rest = html;
+    while let Some(index) = rest.find('<') {
+        article.text(&rest[..index]);
+        let Some(end) = rest[index..].find('>') else {
+            // Tag without a closing angle bracket: keep the rest as text.
+            rest = &rest[index..];
+            break;
+        };
+        article.tag(&rest[index + 1..index + end]);
+        rest = &rest[index + end + 1..];
+    }
+    article.text(rest);
+    article.finish()
+}
+
+/// Says whether a title warns that the upgrade needs manual steps.
+pub fn mentions_intervention(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    INTERVENTION.iter().any(|needle| lower.contains(needle))
 }
 
 pub fn last_system_upgrade_timestamp(log_path: &Path) -> Option<i64> {
@@ -140,6 +214,7 @@ pub fn demo() -> NewsFeed {
     let now = unix_now();
     let fresh = now - 2 * 86_400;
     let old = now - 40 * 86_400;
+    let older = now - 120 * 86_400;
     NewsFeed {
         items: vec![
             NewsItem {
@@ -152,6 +227,23 @@ pub fn demo() -> NewsFeed {
                           run pacman-key --init and pacman-key --populate archlinux, then reboot \
                           before installing anything else."
                     .into(),
+                body: vec![
+                    NewsBlock::Paragraph(vec![
+                        plain("The "),
+                        code_span("pacman"),
+                        plain(
+                            " package now writes the keyring to a new location. Before the next \
+                             upgrade, refresh it in two steps:",
+                        ),
+                    ]),
+                    NewsBlock::ListItem(vec![plain(
+                        "Initialize the keyring with pacman-key --init.",
+                    )]),
+                    NewsBlock::ListItem(vec![plain(
+                        "Add the Arch keys with the populate command below.",
+                    )]),
+                    NewsBlock::Code("pacman-key --init && pacman-key --populate archlinux".into()),
+                ],
                 is_new: true,
             },
             NewsItem {
@@ -163,11 +255,60 @@ pub fn demo() -> NewsFeed {
                 summary: "Monthly ISO images are rebuilt with the latest archiso release, which \
                           changes the default boot entries and the installed keyring."
                     .into(),
+                body: vec![NewsBlock::Paragraph(vec![
+                    plain("Monthly ISO images are rebuilt with the latest release. The "),
+                    linked(
+                        "release notes",
+                        "https://gitlab.archlinux.org/archlinux/archiso",
+                    ),
+                    plain(" list the new boot entries and the refreshed keyring."),
+                ])],
+                is_new: false,
+            },
+            NewsItem {
+                title: "Arch Linux 2026 Leader Election Results".into(),
+                link: "https://archlinux.org/news/arch-linux-2026-leader-election-results/".into(),
+                published: format_date(older),
+                timestamp: older,
+                summary: "The election for the Arch Linux project leader finished with a record \
+                          turnout, and the results are published below."
+                    .into(),
+                body: vec![NewsBlock::Paragraph(vec![plain(
+                    "The election for the Arch Linux project leader finished with a record \
+                     turnout. Thanks to everyone who voted and to the candidates who stood for \
+                     the role.",
+                )])],
                 is_new: false,
             },
         ],
         last_upgrade_timestamp: Some(now - 10 * 86_400),
         warning: None,
+    }
+}
+
+/// Plain demo span.
+fn plain(text: &str) -> NewsSpan {
+    NewsSpan {
+        text: text.into(),
+        ..NewsSpan::default()
+    }
+}
+
+/// Inline code demo span.
+fn code_span(text: &str) -> NewsSpan {
+    NewsSpan {
+        text: text.into(),
+        code: true,
+        ..NewsSpan::default()
+    }
+}
+
+/// Demo span that opens `url`.
+fn linked(text: &str, url: &str) -> NewsSpan {
+    NewsSpan {
+        text: text.into(),
+        link: Some(url.into()),
+        ..NewsSpan::default()
     }
 }
 
@@ -205,7 +346,7 @@ fn cache_path() -> PathBuf {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
         })
         .join("pacmanager")
-        .join("arch-news-v1.json")
+        .join("arch-news-v2.json")
 }
 
 fn is_fresh(path: &Path) -> bool {
@@ -271,13 +412,320 @@ fn strip_tags(text: &str) -> String {
 }
 
 fn decode_entities(text: &str) -> String {
-    let mut out = text.to_string();
-    for (entity, value) in ENTITIES {
-        if out.contains(entity) {
-            out = out.replace(entity, value);
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        let tail = &rest[index..];
+        match decode_entity_at(tail) {
+            Some((value, used)) => {
+                out.push(value);
+                rest = &tail[used..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
         }
     }
+    out.push_str(rest);
     out
+}
+
+/// Decodes the entity at the start of `text`, returning its character and the
+/// number of bytes it takes.
+fn decode_entity_at(text: &str) -> Option<(char, usize)> {
+    let end = text
+        .char_indices()
+        .skip(1)
+        .take(12)
+        .find(|(_, ch)| *ch == ';')?
+        .0;
+    let body = &text[1..end];
+    let value = match body.strip_prefix('#') {
+        Some(digits) => {
+            let code = match digits.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => digits.parse().ok()?,
+            };
+            char::from_u32(code)?
+        }
+        None => ENTITIES
+            .iter()
+            .find(|(name, _)| *name == body)
+            .map(|(_, value)| *value)?,
+    };
+    Some((value, end + 1))
+}
+
+/// Inline style of the text being read, used to merge adjacent spans.
+struct SpanStyle {
+    code: bool,
+    strong: bool,
+    emphasis: bool,
+    link: Option<String>,
+}
+
+impl SpanStyle {
+    /// No style at all, used for the spaces between styled runs.
+    const PLAIN: Self = Self {
+        code: false,
+        strong: false,
+        emphasis: false,
+        link: None,
+    };
+
+    fn span(&self, text: String) -> NewsSpan {
+        NewsSpan {
+            text,
+            code: self.code,
+            strong: self.strong,
+            emphasis: self.emphasis,
+            link: self.link.clone(),
+        }
+    }
+
+    fn matches(&self, span: &NewsSpan) -> bool {
+        span.code == self.code
+            && span.strong == self.strong
+            && span.emphasis == self.emphasis
+            && span.link == self.link
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BlockKind {
+    Paragraph,
+    ListItem,
+}
+
+/// Tokenizer state for one article, filled tag by tag.
+#[derive(Default)]
+struct Article {
+    blocks: Vec<NewsBlock>,
+    spans: Vec<NewsSpan>,
+    kind: Option<BlockKind>,
+    code: usize,
+    strong: usize,
+    emphasis: usize,
+    links: Vec<Option<String>>,
+    pre: Option<String>,
+    /// Block kind interrupted by a `<pre>`, resumed when it closes, so the text
+    /// after a command inside a list item stays in the list.
+    resume: Option<BlockKind>,
+    space: bool,
+}
+
+impl Article {
+    /// Adds text, collapsing whitespace unless inside `<pre>`.
+    fn text(&mut self, chunk: &str) {
+        let text = decode_entities(chunk);
+        if let Some(pre) = self.pre.as_mut() {
+            pre.push_str(&text);
+            return;
+        }
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                self.space = true;
+            } else {
+                self.push(ch);
+            }
+        }
+    }
+
+    /// Appends `ch` to the current span, opening a new one when the style
+    /// changed. The whitespace held back before it goes along.
+    fn push(&mut self, ch: char) {
+        if self.kind.is_none() {
+            self.kind = Some(BlockKind::Paragraph);
+        }
+        let style = SpanStyle {
+            code: self.code > 0,
+            strong: self.strong > 0,
+            emphasis: self.emphasis > 0,
+            link: self.links.last().cloned().flatten(),
+        };
+        if std::mem::take(&mut self.space) && !self.spans.is_empty() {
+            self.attach_space(&style);
+        }
+        match self.spans.last_mut() {
+            Some(last) if style.matches(last) => last.text.push(ch),
+            _ => self.spans.push(style.span(ch.to_string())),
+        }
+    }
+
+    /// Puts a collapsed space in the run that owns it: the last one when the
+    /// style does not change, a plain run when it does.
+    fn attach_space(&mut self, style: &SpanStyle) {
+        match self.spans.last_mut() {
+            Some(last) if style.matches(last) || SpanStyle::PLAIN.matches(last) => {
+                last.text.push(' ');
+            }
+            _ => self.spans.push(SpanStyle::PLAIN.span(" ".into())),
+        }
+    }
+
+    /// Reads one tag, between the angle brackets.
+    fn tag(&mut self, tag: &str) {
+        let tag = tag.trim();
+        if tag.is_empty() || tag.starts_with(['!', '?']) {
+            return;
+        }
+        if let Some(name) = tag.strip_prefix('/') {
+            self.close(&name.trim().to_ascii_lowercase());
+            return;
+        }
+        let self_closing = tag.ends_with('/');
+        let tag = tag.trim_end_matches('/');
+        let (name, attributes) = match tag.find(char::is_whitespace) {
+            Some(index) => (&tag[..index], &tag[index..]),
+            None => (tag, ""),
+        };
+        self.open(&name.to_ascii_lowercase(), attributes, self_closing);
+    }
+
+    fn open(&mut self, name: &str, attributes: &str, self_closing: bool) {
+        if name == "br" {
+            match self.pre.as_mut() {
+                Some(pre) => pre.push('\n'),
+                None => self.space = true,
+            }
+            return;
+        }
+        if self_closing {
+            return;
+        }
+        match name {
+            "p" | "div" => {
+                self.flush();
+                self.kind = Some(BlockKind::Paragraph);
+            }
+            "li" => {
+                self.flush();
+                self.kind = Some(BlockKind::ListItem);
+            }
+            "ul" | "ol" | "blockquote" => self.flush(),
+            "pre" => {
+                let kind = self.kind;
+                self.flush();
+                self.resume = kind;
+                self.pre = Some(String::new());
+            }
+            "code" | "tt" => self.code += 1,
+            "strong" | "b" => self.strong += 1,
+            "em" | "i" => self.emphasis += 1,
+            "a" => {
+                let href = attribute(attributes, "href").filter(|url| is_http(url));
+                self.links.push(href);
+            }
+            _ => {}
+        }
+    }
+
+    fn close(&mut self, name: &str) {
+        match name {
+            "p" | "div" | "li" | "ul" | "ol" | "blockquote" => self.flush(),
+            "pre" => {
+                self.flush_pre();
+                self.kind = self.resume.take();
+            }
+            "code" | "tt" => self.code = self.code.saturating_sub(1),
+            "strong" | "b" => self.strong = self.strong.saturating_sub(1),
+            "em" | "i" => self.emphasis = self.emphasis.saturating_sub(1),
+            "a" => {
+                self.links.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes the pending block, dropping it when it has no text.
+    fn flush(&mut self) {
+        let Some(kind) = self.kind.take() else {
+            self.spans.clear();
+            return;
+        };
+        let mut spans = std::mem::take(&mut self.spans);
+        trim_edges(&mut spans);
+        if spans.is_empty() {
+            return;
+        }
+        let block = match (kind, command(&spans)) {
+            (BlockKind::Paragraph, Some(command)) => NewsBlock::Code(command),
+            (BlockKind::Paragraph, None) => NewsBlock::Paragraph(spans),
+            (BlockKind::ListItem, _) => NewsBlock::ListItem(spans),
+        };
+        self.blocks.push(block);
+    }
+
+    fn flush_pre(&mut self) {
+        let Some(text) = self.pre.take() else {
+            return;
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            self.blocks.push(NewsBlock::Code(text.to_owned()));
+        }
+    }
+
+    /// Flushes what is left when the HTML ends.
+    fn finish(mut self) -> Vec<NewsBlock> {
+        self.flush();
+        self.flush_pre();
+        self.blocks
+    }
+}
+
+/// Trims the block edges and drops spans that held only whitespace.
+fn trim_edges(spans: &mut Vec<NewsSpan>) {
+    if let Some(first) = spans.first_mut() {
+        first.text = first.text.trim_start().to_owned();
+    }
+    while spans.first().is_some_and(|span| span.text.is_empty()) {
+        spans.remove(0);
+    }
+    if let Some(last) = spans.last_mut() {
+        last.text = last.text.trim_end().to_owned();
+    }
+    while spans.last().is_some_and(|span| span.text.is_empty()) {
+        spans.pop();
+    }
+}
+
+/// A paragraph holding a single code span is a command to run.
+fn command(spans: &[NewsSpan]) -> Option<String> {
+    match spans {
+        [span] if span.code && !span.strong && !span.emphasis && span.link.is_none() => {
+            Some(span.text.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Reads `name="value"` or `name='value'` from the attributes of a start tag.
+fn attribute(attributes: &str, name: &str) -> Option<String> {
+    let mut rest = attributes;
+    loop {
+        let (key, after) = rest.trim_start().split_once('=')?;
+        let after = after.trim_start();
+        let quote = after.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value = &after[1..];
+        let end = value.find(quote)?;
+        if key.trim().eq_ignore_ascii_case(name) {
+            return Some(value[..end].to_owned());
+        }
+        rest = &value[end + 1..];
+    }
+}
+
+fn is_http(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 fn collapse(text: &str) -> String {
@@ -455,6 +903,25 @@ fn format_date(epoch: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_after_a_pre_inside_a_list_item_stays_in_the_list() {
+        let blocks = parse_article(
+            "<ul><li>before <pre>cmd run</pre> after</li><li>next</li></ul><p>tail</p>",
+        );
+        let text = |spans: &[NewsSpan]| {
+            spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+        assert!(matches!(&blocks[0], NewsBlock::ListItem(spans) if text(spans) == "before"));
+        assert_eq!(blocks[1], NewsBlock::Code("cmd run".into()));
+        assert!(matches!(&blocks[2], NewsBlock::ListItem(spans) if text(spans) == "after"));
+        assert!(matches!(&blocks[3], NewsBlock::ListItem(spans) if text(spans) == "next"));
+        assert!(matches!(&blocks[4], NewsBlock::Paragraph(spans) if text(spans) == "tail"));
+    }
 
     const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -670,10 +1137,12 @@ mod tests {
     #[test]
     fn demo_has_one_new_item() {
         let feed = demo();
-        assert_eq!(feed.items.len(), 2);
+        assert_eq!(feed.items.len(), 3);
         assert!(feed.items[0].is_new);
         assert!(!feed.items[1].is_new);
+        assert!(!feed.items[2].is_new);
         assert!(feed.items[0].timestamp > feed.items[1].timestamp);
+        assert!(feed.items[1].timestamp > feed.items[2].timestamp);
         assert!(
             feed.items[0]
                 .link
@@ -681,5 +1150,235 @@ mod tests {
         );
         assert!(!feed.items[0].published.is_empty());
         assert!(feed.warning.is_none());
+    }
+
+    const FIXTURE: &str = include_str!("../tests/fixtures/arch-news.xml");
+
+    fn find<'a>(items: &'a [NewsItem], needle: &str) -> &'a NewsItem {
+        items
+            .iter()
+            .find(|item| item.title.contains(needle))
+            .unwrap_or_else(|| panic!("no item matching {needle}"))
+    }
+
+    fn spans(block: &NewsBlock) -> &[NewsSpan] {
+        match block {
+            NewsBlock::Paragraph(spans) | NewsBlock::ListItem(spans) => spans,
+            NewsBlock::Code(_) => &[],
+        }
+    }
+
+    #[test]
+    fn demo_bodies_cover_every_block_kind() {
+        let feed = demo();
+        let first = &feed.items[0].body;
+        assert!(first.iter().any(|b| matches!(b, NewsBlock::Paragraph(_))));
+        assert_eq!(
+            first
+                .iter()
+                .filter(|b| matches!(b, NewsBlock::ListItem(_)))
+                .count(),
+            2
+        );
+        assert_eq!(
+            first.iter().find_map(|b| match b {
+                NewsBlock::Code(text) => Some(text.as_str()),
+                _ => None,
+            }),
+            Some("pacman-key --init && pacman-key --populate archlinux")
+        );
+        assert!(
+            first
+                .iter()
+                .flat_map(spans)
+                .any(|span| span.code && span.text == "pacman")
+        );
+        assert!(
+            feed.items[1]
+                .body
+                .iter()
+                .flat_map(spans)
+                .any(|span| span.link.is_some())
+        );
+        assert!(!feed.items[2].body.is_empty());
+        assert!(!mentions_intervention(&feed.items[2].title));
+    }
+
+    #[test]
+    fn parses_the_real_feed_into_articles() {
+        let items = parse_rss(FIXTURE).unwrap();
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().all(|item| !item.body.is_empty()));
+
+        let virtualbox = find(&items, "virtualbox-ext-vnc");
+        assert!(
+            virtualbox.body.contains(&NewsBlock::Code(
+                "pacman -Syu --overwrite '/usr/lib/virtualbox/ExtensionPacks/VNC/*'".into()
+            )),
+            "missing the overwrite command: {:?}",
+            virtualbox.body
+        );
+        assert_eq!(
+            virtualbox
+                .body
+                .iter()
+                .filter(|block| matches!(block, NewsBlock::ListItem(_)))
+                .count(),
+            3
+        );
+        assert!(
+            virtualbox
+                .body
+                .iter()
+                .flat_map(spans)
+                .any(|span| span.code && span.text == "VBoxManage extpack uninstall 'VNC'")
+        );
+
+        let php = find(&items, "php");
+        assert!(php.title.contains('≥'));
+        assert!(
+            php.body
+                .iter()
+                .flat_map(spans)
+                .any(|span| span.link.as_deref()
+                    == Some("https://www.cve.org/CVERecord?id=CVE-2026-109618"))
+        );
+        assert!(
+            php.body
+                .iter()
+                .flat_map(spans)
+                .all(|span| !span.text.contains('\n') && !span.text.contains("  "))
+        );
+
+        let varnish = find(&items, "varnish");
+        assert!(
+            varnish.body.iter().flat_map(spans).any(|span| span.code
+                && span.link.as_deref()
+                    == Some(
+                        "https://gitlab.archlinux.org/archlinux/packaging/packages/vinyl-cache"
+                    )
+                && span.text == "vinyl-cache"),
+            "a code span inside a link keeps both styles"
+        );
+
+        let nvidia = find(&items, "NVIDIA");
+        assert!(
+            nvidia
+                .body
+                .iter()
+                .flat_map(spans)
+                .any(|span| span.strong && span.text == "Impact:" && span.link.is_none())
+        );
+        assert!(
+            nvidia
+                .body
+                .iter()
+                .any(|block| matches!(block, NewsBlock::ListItem(_)))
+        );
+    }
+
+    #[test]
+    fn decodes_numeric_entities() {
+        assert_eq!(
+            parse_article("<p>php &#8805; 8.5 and &#x2265; legacy</p>"),
+            vec![NewsBlock::Paragraph(vec![plain("php ≥ 8.5 and ≥ legacy")])]
+        );
+        assert_eq!(decode_entities("a &lt; b &#38; c"), "a < b & c");
+        assert_eq!(decode_entities("100% & more"), "100% & more");
+        assert_eq!(decode_entities("&#xZZ;"), "&#xZZ;");
+    }
+
+    #[test]
+    fn collapses_whitespace_but_keeps_pre_line_breaks() {
+        assert_eq!(
+            parse_article("<p>a\n   b\tc</p>"),
+            vec![NewsBlock::Paragraph(vec![plain("a b c")])]
+        );
+        assert_eq!(
+            parse_article("<pre>one\ntwo\n</pre>"),
+            vec![NewsBlock::Code("one\ntwo".into())]
+        );
+        assert_eq!(
+            parse_article("texto solto<br>com quebra"),
+            vec![NewsBlock::Paragraph(vec![plain("texto solto com quebra")])]
+        );
+    }
+
+    #[test]
+    fn a_paragraph_with_only_code_is_a_command() {
+        assert_eq!(
+            parse_article("<p><code>ls -l</code></p>"),
+            vec![NewsBlock::Code("ls -l".into())]
+        );
+        assert!(matches!(
+            parse_article("<p>run <code>ls</code></p>")[0],
+            NewsBlock::Paragraph(_)
+        ));
+    }
+
+    #[test]
+    fn keeps_span_styles_and_drops_relative_links() {
+        assert_eq!(
+            parse_article(
+                "<p>see <a href='/news/x'>this</a> and <a href=\"https://a.b\">that</a></p>"
+            ),
+            vec![NewsBlock::Paragraph(vec![
+                plain("see this and "),
+                linked("that", "https://a.b"),
+            ])]
+        );
+    }
+
+    #[test]
+    fn merges_adjacent_spans_with_equal_style() {
+        assert_eq!(
+            parse_article("<p><b>bold</b><b>er</b></p>"),
+            vec![NewsBlock::Paragraph(vec![NewsSpan {
+                text: "bolder".into(),
+                strong: true,
+                ..NewsSpan::default()
+            }])]
+        );
+
+        let blocks = parse_article("<p><em>soft</em> and <i>italic</i></p>");
+        let NewsBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected a paragraph, got {blocks:?}");
+        };
+        assert_eq!(spans.len(), 3);
+        assert!(spans[0].emphasis && spans[0].text == "soft");
+        assert!(!spans[1].emphasis && spans[1].text == " and ");
+        assert!(spans[2].emphasis && spans[2].text == "italic");
+    }
+
+    #[test]
+    fn items_without_body_still_deserialize() {
+        let json = r#"{"title":"t","link":"l","published":"p","timestamp":1,"summary":"s","is_new":false}"#;
+        let item: NewsItem = serde_json::from_str(json).unwrap();
+        assert!(item.body.is_empty());
+        assert_eq!(item.title, "t");
+    }
+
+    #[test]
+    fn items_round_trip_through_json_with_bodies() {
+        let items = demo().items;
+        let json = serde_json::to_string(&items).unwrap();
+        let back: Vec<NewsItem> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, items);
+        assert!(back[0].body.iter().any(|b| matches!(b, NewsBlock::Code(_))));
+    }
+
+    #[test]
+    fn intervention_is_detected_case_insensitively() {
+        assert!(mentions_intervention(
+            "Mkinitcpio >=42 requires manual intervention before upgrading"
+        ));
+        assert!(mentions_intervention(
+            "kea >= 1:3.0.3-6 update requires manual intervention"
+        ));
+        assert!(mentions_intervention("Manual Steps for the keyring"));
+        assert!(!mentions_intervention(
+            "Arch Linux 2026 Leader Election Results"
+        ));
+        assert!(!mentions_intervention(""));
     }
 }

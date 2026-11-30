@@ -22,12 +22,26 @@ const SCREENSHOT_LIMIT: usize = 4;
 const MENU_WIDTH: f32 = 228.0;
 /// Maximum height of the sidebar preferences menu before it scrolls.
 const MENU_HEIGHT: f32 = 380.0;
+/// Stable ids of the Maintenance sections, in page order. They are stored in
+/// the configuration to remember which sections the user keeps open.
+const MAINTENANCE_SECTIONS: [&str; 4] = ["orphans", "cache", "pacnew", "history"];
+/// How many read news links the configuration remembers.
+const NEWS_READ_LIMIT: usize = 200;
+/// Width the article text of a news card is allowed to reach, in points.
+const NEWS_READING_WIDTH: f32 = 680.0;
+/// Coluna do ponto de não lida: 10 px do ponto e 8 px de respiro.
+const NEWS_DOT_COLUMN: f32 = 18.0;
+/// Altura da linha de data e etiquetas de um cartão de notícia.
+const NEWS_META_HEIGHT: f32 = 20.0;
+/// Corpo do título de uma notícia nos cartões da lista.
+const NEWS_TITLE_SIZE: f32 = 14.5;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
     Explore,
     Installed,
     Updates,
+    News,
     Categories,
     Maintenance,
 }
@@ -48,6 +62,9 @@ pub struct Store {
     demo: bool,
     ctx: egui::Context,
     config: config::Config,
+    /// Idioma gravado em disco. `--lang` muda só `config.language`, para que
+    /// outras gravações (seções abertas, notícias lidas) não o tornem permanente.
+    saved_language: LangPreference,
     lang: Lang,
     tab: Tab,
     query: String,
@@ -84,8 +101,17 @@ pub struct Store {
     pending_batch: bool,
     news: news::NewsFeed,
     news_loading: bool,
-    news_dismissed: bool,
-    news_expanded: bool,
+    news_error: Option<String>,
+    /// Links das notícias abertas nesta sessão, da página de Notícias.
+    news_open: HashSet<String>,
+    /// Link da notícia que o próximo frame deve trazer para o topo da tela.
+    news_scroll_to: Option<String>,
+    /// Seções abertas da página de manutenção, pelos ids de `MAINTENANCE_SECTIONS`.
+    maintenance_open: HashSet<&'static str>,
+    /// Filtro do histórico: 0 todas, 1 instalações, 2 atualizações, 3 remoções.
+    history_filter: usize,
+    /// Quantas transações do histórico aparecem antes de "Mostrar mais".
+    history_limit: usize,
     maintenance: Option<maintenance::MaintenanceReport>,
     maintenance_loading: bool,
     details: Option<PackageDetails>,
@@ -106,8 +132,21 @@ impl Store {
         let _ = design::set_theme(&cc.egui_ctx, theme_preference(config.theme), false);
         let mut app = Self::state(demo);
         app.ctx = cc.egui_ctx.clone();
+        app.saved_language = config.language;
         app.config = config;
+        if demo {
+            // A prévia não herda o que o usuário leu ou deixou aberto, para
+            // abrir igual em qualquer máquina.
+            app.config.news_read.clear();
+            app.config.maintenance_open.clear();
+        }
         app.lang = lang;
+        // Opens the sections the user left expanded, ignoring unknown ids.
+        app.maintenance_open = MAINTENANCE_SECTIONS
+            .iter()
+            .copied()
+            .filter(|id| app.config.maintenance_open.iter().any(|saved| saved == id))
+            .collect();
         if demo {
             app.capabilities = Some(demo_capabilities());
             app.catalog = catalog::demo(
@@ -154,6 +193,7 @@ impl Store {
             demo,
             ctx: egui::Context::default(),
             config: config::Config::default(),
+            saved_language: LangPreference::System,
             lang: i18n::resolve_lang(LangPreference::System),
             tab: Tab::Explore,
             query: String::new(),
@@ -190,8 +230,12 @@ impl Store {
             pending_batch: false,
             news: news::NewsFeed::default(),
             news_loading: false,
-            news_dismissed: false,
-            news_expanded: false,
+            news_error: None,
+            news_open: HashSet::new(),
+            news_scroll_to: None,
+            maintenance_open: HashSet::new(),
+            history_filter: 0,
+            history_limit: 30,
             maintenance: None,
             maintenance_loading: false,
             details: None,
@@ -211,6 +255,9 @@ impl Store {
     /// when it is not running against demo fixtures.
     pub fn apply_language(&mut self, preference: LangPreference, persist: bool) {
         self.config.language = preference;
+        if persist {
+            self.saved_language = preference;
+        }
         self.lang = i18n::resolve_lang(preference);
         i18n::set_active_lang(self.lang);
         if persist {
@@ -233,8 +280,16 @@ impl Store {
         if self.demo {
             return;
         }
-        if let Err(error) = config::save(&self.config) {
+        if let Err(error) = config::save(&self.config_to_save()) {
             self.error = Some(error);
+        }
+    }
+    /// The configuration as it should be written: the language chosen in
+    /// Preferences, never a one-run `--lang` override.
+    fn config_to_save(&self) -> config::Config {
+        config::Config {
+            language: self.saved_language,
+            ..self.config.clone()
         }
     }
     /// Opens a confirmation dialog; a new action always starts from the
@@ -376,11 +431,35 @@ impl Store {
             }
         })
     }
+    /// Abre na prévia as seções pedidas por `--demo-expand`, para capturas de
+    /// tela: ids da manutenção (`orphans`, `cache`, `pacnew`, `history`) e
+    /// notícias por posição (`news1`, `news2`, ...).
+    pub fn open_demo_expand(&mut self, list: &str) {
+        if !self.demo {
+            return;
+        }
+        for id in list.split(',').map(str::trim) {
+            if let Some(section) = MAINTENANCE_SECTIONS.iter().find(|section| **section == id) {
+                self.maintenance_open.insert(section);
+                continue;
+            }
+            let index = id
+                .strip_prefix("news")
+                .and_then(|rest| rest.parse::<usize>().ok())
+                .and_then(|position| position.checked_sub(1));
+            if let Some(item) = index.and_then(|index| self.news.items.get(index)) {
+                let link = item.link.clone();
+                self.news_open.insert(link.clone());
+                self.mark_news_read([link]);
+            }
+        }
+    }
     pub fn open_demo_tab(&mut self, tab: &str) {
         if self.demo {
             self.tab = match tab {
                 "installed" => Tab::Installed,
                 "updates" => Tab::Updates,
+                "news" => Tab::News,
                 "categories" => Tab::Categories,
                 "maintenance" => Tab::Maintenance,
                 _ => Tab::Explore,
@@ -964,10 +1043,12 @@ impl Store {
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if ui.rect_contains_pointer(rect) {
+        let hovered = ui.rect_contains_pointer(rect);
+        if hovered {
             ui.painter()
                 .rect_filled(rect, 10.0, design::palette(ui.ctx()).row_hover);
         }
+        let queued = self.queued_install(&package.name) || self.queued_remove(&package.name);
         let icon_rect = egui::Rect::from_min_size(
             content_rect.min + egui::vec2(0.0, 16.0),
             egui::vec2(48.0, 48.0),
@@ -979,55 +1060,118 @@ impl Store {
         );
         design::app_icon_static(&mut icon_ui, package, 48.0);
         let text_left = content_rect.left() + 60.0;
-        for (line, text, size, color) in [
-            (
-                0,
-                display_name(package).to_owned(),
-                15.0,
-                design::palette(ui.ctx()).text,
-            ),
-            (
-                1,
-                tagline(package).to_owned(),
-                12.0,
-                design::palette(ui.ctx()).secondary,
-            ),
-            (
-                2,
-                if let Some(count) = repositories {
-                    format!("{count} {}", s.repo_available_many)
-                } else if self.tab == Tab::Updates {
-                    format!(
-                        "{}  ›  {}",
-                        package.installed_version.as_deref().unwrap_or("?"),
-                        package.version
-                    )
-                } else if metadata {
-                    format!("{} · {}", source_label(&package.source, s), package.version)
-                } else {
-                    String::new()
-                },
-                11.0,
-                design::palette(ui.ctx()).secondary,
-            ),
-        ] {
-            let line_rect = egui::Rect::from_min_size(
-                egui::pos2(text_left, rect.top() + 14.0 + line as f32 * 18.0),
-                egui::vec2((body_rect.right() - text_left - 4.0).max(1.0), 18.0),
-            );
-            let mut line_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("text", &package.name, line))
-                    .max_rect(line_rect),
-            );
-            let rich = if line == 0 {
-                design::heading(&text, size)
+        let grid = !metadata && repositories.is_none();
+        // The "+" pill only exists while the row is hovered or queued, so an idle
+        // tile may borrow its space. The animated edge keeps hovering from
+        // snapping the text to the narrower width in a single frame.
+        let text_right = if grid {
+            let target = if hovered || queued {
+                body_rect.right() - 4.0
             } else {
-                RichText::new(&text).size(size).color(color)
+                action_rect.left() - 12.0
             };
-            line_ui
-                .add(egui::Label::new(rich).truncate().selectable(false))
-                .on_hover_text(text);
+            ui.ctx()
+                .animate_value_with_time(ui.id().with("text_right"), target, 0.12)
+        } else {
+            body_rect.right() - 4.0
+        };
+        let text_width = (text_right - text_left).max(1.0);
+        if grid {
+            let colors = design::palette(ui.ctx());
+            let name = display_name(package).to_owned();
+            let summary = tagline(package).to_owned();
+            let name_galley = ui.painter().layout_job(row_text(
+                &name,
+                design::bold_font(15.0),
+                colors.text,
+                18.0,
+                1,
+                text_width,
+            ));
+            let summary_galley = ui.painter().layout_job(row_text(
+                &summary,
+                egui::FontId::proportional(12.0),
+                colors.secondary,
+                16.0,
+                2,
+                text_width,
+            ));
+            // Name and tagline are centered as one block on the 48 px icon, so
+            // one-line and two-line taglines both sit balanced in the row. The
+            // top is animated because the tagline can rewrap while hovering.
+            let block = name_galley.size().y + 1.0 + summary_galley.size().y;
+            let name_top = ui.ctx().animate_value_with_time(
+                ui.id().with("text_top"),
+                rect.center().y - block / 2.0,
+                0.12,
+            );
+            let summary_top = name_top + name_galley.size().y + 1.0;
+            row_text_line(
+                ui,
+                ("text", &package.name, 0),
+                egui::pos2(text_left, name_top),
+                name_galley,
+                &name,
+            );
+            row_text_line(
+                ui,
+                ("text", &package.name, 1),
+                egui::pos2(text_left, summary_top),
+                summary_galley,
+                &summary,
+            );
+        }
+        if !grid {
+            for (line, text, size, color) in [
+                (
+                    0,
+                    display_name(package).to_owned(),
+                    15.0,
+                    design::palette(ui.ctx()).text,
+                ),
+                (
+                    1,
+                    tagline(package).to_owned(),
+                    12.0,
+                    design::palette(ui.ctx()).secondary,
+                ),
+                (
+                    2,
+                    if let Some(count) = repositories {
+                        format!("{count} {}", s.repo_available_many)
+                    } else if self.tab == Tab::Updates {
+                        format!(
+                            "{}  ›  {}",
+                            package.installed_version.as_deref().unwrap_or("?"),
+                            package.version
+                        )
+                    } else if metadata {
+                        format!("{} · {}", source_label(&package.source, s), package.version)
+                    } else {
+                        String::new()
+                    },
+                    11.0,
+                    design::palette(ui.ctx()).secondary,
+                ),
+            ] {
+                let line_rect = egui::Rect::from_min_size(
+                    egui::pos2(text_left, rect.top() + 14.0 + line as f32 * 18.0),
+                    egui::vec2(text_width, 18.0),
+                );
+                let mut line_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("text", &package.name, line))
+                        .max_rect(line_rect),
+                );
+                let rich = if line == 0 {
+                    design::heading(&text, size)
+                } else {
+                    RichText::new(&text).size(size).color(color)
+                };
+                line_ui
+                    .add(egui::Label::new(rich).truncate().selectable(false))
+                    .on_hover_text(text);
+            }
         }
         let installed = self.installed_versions.contains_key(&package.name)
             || package.installed_version.is_some();
@@ -1046,7 +1190,6 @@ impl Store {
             Some(_) => s.install,
             None => s.details,
         };
-        let queued = self.queued_install(&package.name) || self.queued_remove(&package.name);
         let action_clicked = if repositories.is_some() {
             let openness = ui
                 .ctx()
@@ -1099,7 +1242,7 @@ impl Store {
         } else if response.clicked() {
             self.open_package(package.clone());
         }
-        if repositories.is_none() && (queued || ui.rect_contains_pointer(rect)) {
+        if repositories.is_none() && (queued || hovered) {
             let mut queue_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("queue", &package.name))
@@ -1210,10 +1353,85 @@ impl Store {
         if self.demo {
             self.news = news::demo();
             self.news_loading = false;
+            self.news_error = None;
             return;
         }
         self.news_loading = true;
+        self.news_error = None;
         self.worker(|| Message::News(news::load()));
+    }
+    /// Busca as notícias ignorando o cache, para o botão de recarregar.
+    fn refresh_news(&mut self) {
+        if self.demo {
+            self.status = self.s().status_demo_noop.into();
+            return;
+        }
+        self.news_loading = true;
+        self.news_error = None;
+        self.worker(|| Message::News(news::refresh()));
+    }
+    /// Notícia publicada depois da última atualização e ainda não aberta.
+    fn news_is_unread(&self, item: &news::NewsItem) -> bool {
+        item.is_new && !self.config.news_read.iter().any(|link| link == &item.link)
+    }
+    /// Notícias não lidas, da mais nova para a mais antiga.
+    fn unread_news(&self) -> Vec<news::NewsItem> {
+        let mut items: Vec<news::NewsItem> = self
+            .news
+            .items
+            .iter()
+            .filter(|item| self.news_is_unread(item))
+            .cloned()
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
+        items
+    }
+    /// Registra as notícias como lidas na configuração, guardando as 200 últimas.
+    fn mark_news_read(&mut self, links: impl IntoIterator<Item = String>) {
+        let mut changed = false;
+        for link in links {
+            if !self.config.news_read.contains(&link) {
+                self.config.news_read.push(link);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let excess = self.config.news_read.len().saturating_sub(NEWS_READ_LIMIT);
+        if excess > 0 {
+            self.config.news_read.drain(..excess);
+        }
+        self.save_config();
+    }
+    /// Marks every unread item as read, for the notice on the Updates page.
+    fn mark_all_news_read(&mut self) {
+        let links: Vec<String> = self
+            .unread_news()
+            .into_iter()
+            .map(|item| item.link)
+            .collect();
+        self.mark_news_read(links);
+    }
+    /// Abre a página de Notícias com o item já expandido e marcado como lido.
+    fn open_news(&mut self, link: &str) {
+        self.tab = Tab::News;
+        self.selected = None;
+        // The search box is shared by every tab: keep the text unless it would
+        // hide the item being opened.
+        let query = self.query.trim().to_lowercase();
+        if !query.is_empty()
+            && self
+                .news
+                .items
+                .iter()
+                .any(|item| item.link == link && !news_matches(item, &query))
+        {
+            self.query.clear();
+        }
+        self.news_open.insert(link.to_owned());
+        self.news_scroll_to = Some(link.to_owned());
+        self.mark_news_read([link.to_owned()]);
     }
     fn load_maintenance(&mut self) {
         if self.demo {
@@ -1355,8 +1573,12 @@ impl Store {
                 Message::Search(_, _) => {}
                 Message::News(result) => {
                     self.news_loading = false;
-                    if let Ok(feed) = result {
-                        self.news = feed;
+                    match result {
+                        Ok(feed) => {
+                            self.news = feed;
+                            self.news_error = None;
+                        }
+                        Err(error) => self.news_error = Some(error),
                     }
                 }
                 Message::Details(id, result) if id == self.details_request_id => {
@@ -1562,122 +1784,306 @@ impl Store {
                     });
             });
     }
-    /// Arch news for the Updates tab, newest first and new items before old
-    /// ones, dismissible for this session.
-    fn news_card(&mut self, ui: &mut egui::Ui) {
-        if self.news_dismissed || self.news.items.is_empty() {
-            return;
-        }
+    /// Compact notice on the Updates page, shown only while something is unread.
+    fn news_notice(&mut self, ui: &mut egui::Ui) {
         let s = self.s();
+        let unread = self.unread_news();
+        let Some(newest) = unread.first().cloned() else {
+            return;
+        };
         let colors = design::palette(ui.ctx());
-        let mut items = self.news.items.clone();
-        items.sort_by_key(|item| !item.is_new);
-        let has_new = items.iter().any(|item| item.is_new);
-        let expanded = self.news_expanded;
-        let visible = if expanded { items.len() } else { 1 };
-        let mut dismissed = false;
-        let mut opened = None;
-        let mut toggle = false;
-        design::card_frame(ui.ctx()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.scope(|ui| {
-                    ui.visuals_mut().override_text_color = Some(colors.blue);
-                    design::line_icon(ui, design::NavIcon::News, 18.0);
-                });
-                ui.label(design::heading(s.arch_news_title, 14.0));
-                if has_new {
-                    design::tag(ui, s.arch_news_new_badge, design::Notice::Warning);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    dismissed = design::subtle_button(ui, s.arch_news_dismiss, false).clicked();
-                });
-            });
-            ui.add_space(4.0);
-            let divider_y = ui.cursor().top();
-            ui.painter().hline(
-                ui.available_rect_before_wrap().x_range(),
-                divider_y,
-                egui::Stroke::new(1.0, colors.separator),
-            );
-            ui.add_space(6.0);
-            let total_items = items.len();
-            let measure = ui.available_width().min(680.0);
-            for (index, item) in items.iter().take(visible).enumerate() {
-                if index > 0 {
-                    ui.add_space(6.0);
-                    let y = ui.cursor().top();
-                    ui.painter().hline(
-                        ui.available_rect_before_wrap().x_range(),
-                        y,
-                        egui::Stroke::new(1.0, colors.separator),
-                    );
-                    ui.add_space(6.0);
-                }
-                ui.allocate_ui(egui::vec2(measure, 0.0), |ui| {
+        let total = unread.len();
+        let intervention = news::mentions_intervention(&newest.title);
+        let today = i18n::today_utc();
+        let mut meta = format!(
+            "{} · {}",
+            s.arch_news_title,
+            relative_day_label(self.lang, newest.timestamp, today)
+        );
+        if total > 1 {
+            meta.push_str(&format!(" · +{} {}", total - 1, s.news_unread_many));
+        }
+        let mut open = false;
+        let mut mark_read = false;
+        egui::Frame::new()
+            .fill(colors.card)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 36.0),
+                    egui::Sense::hover(),
+                );
+                let cluster = 108.0;
+                let mut left = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            rect.min,
+                            egui::vec2((rect.width() - cluster).max(0.0), rect.height()),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                left.spacing_mut().item_spacing.x = 12.0;
+                design::icon_tile(&mut left, design::NavIcon::News, design::Tint::Blue, 32.0);
+                left.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.add(egui::Label::new(design::heading(&item.title, 14.5)).wrap());
-                    ui.label(
-                        RichText::new(&item.published)
-                            .size(11.5)
-                            .color(colors.secondary),
-                    );
-                    ui.add_space(2.0);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(&item.summary).size(12.5).color(colors.text),
-                        )
-                        .wrap(),
+                        egui::Label::new(design::heading(&newest.title, 13.5))
+                            .truncate()
+                            .selectable(false),
                     );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&meta).size(12.0).color(colors.secondary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                        if intervention {
+                            design::tag(ui, s.news_intervention_tag, design::Notice::Warning);
+                        }
+                    });
                 });
-                ui.add_space(4.0);
-                let is_last = index + 1 == visible;
-                ui.horizontal(|ui| {
-                    if design::link_button(ui, s.arch_news_read_more).clicked() {
-                        opened = Some(item.link.clone());
-                    }
-                    if is_last && total_items > 1 {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if expanded {
-                                s.arch_news_hide
-                            } else {
-                                s.arch_news_show_all
-                            };
-                            if design::subtle_button(ui, label, true).clicked() {
-                                toggle = true;
-                            }
-                        });
-                    }
-                });
+                let mut right = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                right.spacing_mut().item_spacing.x = 8.0;
+                mark_read =
+                    design::icon_button(&mut right, design::NavIcon::Close, s.news_mark_read)
+                        .clicked();
+                open = design::small_pill(&mut right, s.news_read, true, false).clicked();
+            });
+        ui.add_space(18.0);
+        if mark_read {
+            self.mark_all_news_read();
+        }
+        if open {
+            self.open_news(&newest.link);
+        }
+    }
+    /// News page: one expandable card per item with the full article inside.
+    fn news_page(&mut self, ui: &mut egui::Ui) {
+        let s = self.s();
+        let unread = self.unread_news().len();
+        let loading = self.news_loading;
+        let subtitle = if loading && self.news.items.is_empty() {
+            s.loading.to_owned()
+        } else if unread > 0 {
+            format!(
+                "{} · {}",
+                s.subtitle_news,
+                self.lang
+                    .plural(unread, s.news_unread_one, s.news_unread_many)
+            )
+        } else {
+            s.subtitle_news.to_owned()
+        };
+        page_header(ui, s.title_news, &subtitle, |ui| {
+            if design::pill_tone(ui, s.reload, !loading, design::Tone::Secondary, 0.0).clicked() {
+                self.refresh_news();
+            }
+            if design::pill_tone(
+                ui,
+                s.news_mark_all_read,
+                unread > 0,
+                design::Tone::Secondary,
+                0.0,
+            )
+            .clicked()
+            {
+                self.mark_all_news_read();
             }
         });
-        if toggle {
-            self.news_expanded = !expanded;
+        if let Some(error) = &self.error {
+            design::callout(ui, design::Notice::Error, error);
+            ui.add_space(10.0);
         }
-        if let Some(link) = opened {
-            self.open_link(&link);
+        if let Some(warning) = &self.news.warning {
+            design::callout(ui, design::Notice::Warning, warning);
+            ui.add_space(10.0);
         }
-        if dismissed {
-            self.news_dismissed = true;
+        let query = self.query.trim().to_lowercase();
+        let mut items: Vec<news::NewsItem> = self.news.items.clone();
+        items.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
+        if !query.is_empty() {
+            items.retain(|item| news_matches(item, &query));
         }
-        ui.add_space(18.0);
+        if items.is_empty() {
+            if loading {
+                centered_loader(ui);
+            } else if let Some(error) = &self.news_error {
+                design::empty_state(ui, design::NavIcon::News, s.news_error_title, error);
+            } else if !self.news.items.is_empty() {
+                design::empty_state(
+                    ui,
+                    design::NavIcon::Search,
+                    s.empty_filter_title,
+                    s.empty_filter_body,
+                );
+            } else {
+                design::empty_state(
+                    ui,
+                    design::NavIcon::News,
+                    s.news_empty_title,
+                    s.news_empty_body,
+                );
+            }
+            self.news_scroll_to = None;
+            return;
+        }
+        let today = i18n::today_utc();
+        egui::ScrollArea::vertical()
+            .id_salt("news")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                for item in &items {
+                    self.news_item_card(ui, item, today);
+                }
+                ui.add_space(24.0);
+            });
+        // A scroll request is one-shot: drop it when its card was not drawn.
+        self.news_scroll_to = None;
     }
-    fn maintenance_page(&mut self, ui: &mut egui::Ui) {
+    /// One news card, expanded while its link is in `news_open`. Returns the
+    /// header response so callers can measure and scroll to the card.
+    fn news_item_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        item: &news::NewsItem,
+        today: (i64, u32, u32),
+    ) -> egui::Response {
         let s = self.s();
         let colors = design::palette(ui.ctx());
+        let id = egui::Id::new(("news_item", item.link.as_str()));
+        let open = self.news_open.contains(&item.link);
+        let unread = self.news_is_unread(item);
+        let intervention = news::mentions_intervention(&item.title);
+        let meta = news_meta_label(self.lang, item.timestamp, today);
+        let mut open_url: Option<String> = None;
+        let card = design::disclosure_card(
+            ui,
+            id,
+            &item.title,
+            open,
+            true,
+            |ui| {
+                // O cabeçalho centraliza o bloco inteiro na linha: medir o bloco
+                // evita que o conteúdo desça a partir do meio da linha.
+                let width = ui.available_width();
+                let content = (width - NEWS_DOT_COLUMN).max(0.0);
+                let title = ui.painter().layout(
+                    item.title.clone(),
+                    design::bold_font(NEWS_TITLE_SIZE),
+                    colors.text,
+                    content,
+                );
+                let first_line = title.rows.first().map_or(0.0, |row| row.rect().height());
+                let title_height = title.size().y;
+                let block = title_height + 3.0 + NEWS_META_HEIGHT;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, block), egui::Sense::hover());
+                let mut dot = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            rect.min,
+                            egui::vec2(10.0, first_line),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                design::unread_dot(&mut dot, unread);
+                let text_left = rect.left() + NEWS_DOT_COLUMN;
+                ui.painter()
+                    .galley(egui::pos2(text_left, rect.top()), title, colors.text);
+                let mut meta_row = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::pos2(text_left, rect.top() + title_height + 3.0),
+                            egui::vec2(content, NEWS_META_HEIGHT),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                meta_row.spacing_mut().item_spacing.x = 6.0;
+                meta_row.add(
+                    egui::Label::new(RichText::new(&meta).size(12.0).color(colors.secondary))
+                        .selectable(false),
+                );
+                if intervention {
+                    design::tag(
+                        &mut meta_row,
+                        s.news_intervention_tag,
+                        design::Notice::Warning,
+                    );
+                }
+                if item.is_new {
+                    design::tag(&mut meta_row, s.arch_news_new_badge, design::Notice::Info)
+                        .on_hover_text(s.news_new_tooltip);
+                }
+            },
+            |ui| {
+                // O artigo começa na mesma coluna do título, depois do ponto.
+                let left = ui.cursor().left() + NEWS_DOT_COLUMN;
+                let top = ui.cursor().top();
+                let width = (ui.available_width() - NEWS_DOT_COLUMN).clamp(0.0, NEWS_READING_WIDTH);
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::pos2(left, top),
+                            egui::vec2(width, 0.0),
+                        ))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        news_article(ui, item, s, &mut open_url);
+                        ui.add_space(12.0);
+                        if design::link_button(ui, s.news_open_site).clicked() {
+                            open_url = Some(item.link.clone());
+                        }
+                    },
+                );
+            },
+        );
+        if card.toggled {
+            if open {
+                self.news_open.remove(&item.link);
+            } else {
+                self.news_open.insert(item.link.clone());
+                if unread {
+                    self.mark_news_read([item.link.clone()]);
+                }
+            }
+        }
+        if self.news_scroll_to.as_deref() == Some(item.link.as_str()) {
+            card.header.scroll_to_me(Some(egui::Align::TOP));
+            self.news_scroll_to = None;
+        }
+        if let Some(url) = open_url {
+            self.open_link(&url);
+        }
+        card.header
+    }
+    /// Quatro cartões que abrem: órfãos, cache, `.pacnew` e histórico.
+    fn maintenance_page(&mut self, ui: &mut egui::Ui) {
+        let s = self.s();
+        let lang = self.lang;
+        let today = i18n::today_utc();
         let report = self.maintenance.clone();
         let loading = self.maintenance_loading;
-        let capabilities = self.capabilities.clone().unwrap_or_default();
         let subtitle = match &report {
-            Some(report) if !loading => format!(
-                "{} · {} · {}",
-                s.subtitle_maintenance,
-                self.lang
-                    .plural(report.orphans.len(), s.package_one, s.package_many),
-                maintenance::format_bytes(cache_total(&report.cache)),
-            ),
+            Some(report) if !loading => {
+                let attention = usize::from(!report.orphans.is_empty())
+                    + usize::from(!report.pacnew_files.is_empty());
+                let summary = if attention > 0 {
+                    lang.plural(attention, s.maint_attention_one, s.maint_attention_many)
+                } else {
+                    s.maint_all_good.to_owned()
+                };
+                format!("{} · {summary}", s.subtitle_maintenance)
+            }
             _ if loading => s.loading.to_owned(),
             _ => s.subtitle_maintenance.to_owned(),
         };
@@ -1697,449 +2103,684 @@ impl Store {
         }
         let Some(report) = report else {
             if loading {
-                centered_loader(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt("maintenance")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        for (id, icon, tint, title, section_subtitle) in [
+                            (
+                                "orphans",
+                                design::NavIcon::Package,
+                                design::Tint::Orange,
+                                s.maint_orphans_title,
+                                s.maint_orphans_subtitle,
+                            ),
+                            (
+                                "cache",
+                                design::NavIcon::Archive,
+                                design::Tint::Blue,
+                                s.maint_cache_title,
+                                s.maint_cache_subtitle,
+                            ),
+                            (
+                                "pacnew",
+                                design::NavIcon::Document,
+                                design::Tint::Indigo,
+                                s.maint_pacnew_title,
+                                s.maint_pacnew_subtitle,
+                            ),
+                            (
+                                "history",
+                                design::NavIcon::Clock,
+                                design::Tint::Gray,
+                                s.maint_history_title,
+                                s.maint_history_subtitle,
+                            ),
+                        ] {
+                            design::disclosure_card(
+                                ui,
+                                egui::Id::new(("maintenance", id)),
+                                title,
+                                false,
+                                false,
+                                |ui| {
+                                    maintenance_card_header(
+                                        ui,
+                                        icon,
+                                        tint,
+                                        title,
+                                        section_subtitle,
+                                        design::Status::Loading(s.maint_checking),
+                                    );
+                                },
+                                |_| {},
+                            );
+                        }
+                    });
             }
             return;
         };
-        let filter = self.query.trim().to_lowercase();
+        let orphans = &report.orphans;
+        let cache = &report.cache;
+        let pacnew = &report.pacnew_files;
+        let history = &report.history;
+        let cache_bytes = cache_total(cache);
+        let orphans_summary = format!(
+            "{} · {}",
+            lang.plural(orphans.len(), s.package_one, s.package_many),
+            maintenance::format_bytes(maintenance::orphans_total(orphans)),
+        );
+        let pacnew_summary = lang.plural(pacnew.len(), s.file_one, s.file_many);
+        let cache_summary = maintenance::format_bytes(cache_bytes);
+        let history_summary = match history.first() {
+            Some(entry) => {
+                let date = i18n::parse_iso_date(&entry.date)
+                    .map(|date| lang.relative_day(date, today))
+                    .unwrap_or_else(|| entry.date.clone());
+                s.maint_history_last.replace("{date}", &date)
+            }
+            None => s.maint_history_none.to_owned(),
+        };
         let mut operation = None;
         egui::ScrollArea::vertical()
             .id_salt("maintenance")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 16.0;
-                let orphans = report.orphans.clone();
-                let names: Vec<String> = orphans.iter().map(|orphan| orphan.name.clone()).collect();
-                let can_remove =
-                    !names.is_empty() && self.allowed(&Operation::RemoveOrphans(names.clone()));
-                let orphan_subtitle = if orphans.is_empty() {
-                    s.maint_orphans_desc.to_owned()
-                } else {
-                    format!(
-                        "{} · {}",
-                        s.maint_orphans_desc,
-                        self.lang
-                            .plural(orphans.len(), s.package_one, s.package_many)
-                    )
-                };
-                design::card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut remove = false;
-                    design::section_card_header(
-                        ui,
-                        design::NavIcon::Trash,
-                        s.maint_orphans_title,
-                        &orphan_subtitle,
-                        |ui| {
-                            remove = design::pill_tone(
-                                ui,
-                                s.maint_orphans_remove,
-                                can_remove,
-                                design::Tone::Danger,
-                                0.0,
-                            )
-                            .clicked();
-                        },
-                    );
-                    ui.add_space(10.0);
-                    if orphans.is_empty() {
-                        ui.label(
-                            RichText::new(s.maint_orphans_empty)
-                                .size(13.0)
-                                .color(colors.secondary),
+                ui.spacing_mut().item_spacing.y = 10.0;
+                if !report.warnings.is_empty() {
+                    design::callout_with(ui, design::Notice::Warning, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.add(
+                            egui::Label::new(design::heading(s.maint_warnings_title, 12.5))
+                                .selectable(false),
                         );
-                    } else {
-                        for (index, orphan) in orphans.iter().enumerate() {
-                            if index > 0 {
-                                let y = ui.cursor().top();
-                                ui.painter().hline(
-                                    ui.available_rect_before_wrap().x_range(),
-                                    y,
-                                    egui::Stroke::new(1.0, colors.separator),
-                                );
-                            }
-                            let row_response = egui::Frame::new()
-                                .corner_radius(8)
-                                .inner_margin(egui::Margin::symmetric(0, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 8.0;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&orphan.name).size(13.5).strong(),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.label(
-                                            RichText::new(&orphan.version)
-                                                .size(12.0)
-                                                .color(colors.secondary),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(&orphan.installed_size)
-                                                        .size(12.0)
-                                                        .monospace()
-                                                        .color(colors.secondary),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&orphan.description)
-                                                .size(12.0)
-                                                .color(colors.secondary),
-                                        )
-                                        .truncate(),
-                                    );
-                                })
-                                .response;
-                            if ui.rect_contains_pointer(row_response.rect) {
-                                ui.painter().rect_stroke(
-                                    row_response.rect.expand2(egui::vec2(6.0, 0.0)),
-                                    8,
-                                    egui::Stroke::new(1.0, colors.separator),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                        }
-                    }
-                    if remove {
-                        operation = Some(Operation::RemoveOrphans(names.clone()));
-                    }
-                });
-                let cache = report.cache.clone();
-                let total = cache_total(&cache);
-                design::card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    design::section_card_header(
-                        ui,
-                        design::NavIcon::Maintenance,
-                        s.maint_cache_title,
-                        s.maint_cache_desc,
-                        |_| {},
-                    );
-                    ui.add_space(12.0);
-                    if total > 0 {
-                        let (bar_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 6.0),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().rect_filled(bar_rect, 3.0, colors.control);
-                        let pac_ratio = (cache.pacman_bytes as f32 / total as f32).clamp(0.0, 1.0);
-                        let pac_width = (bar_rect.width() * pac_ratio).round();
-                        if pac_width > 0.0 {
-                            let pac_rect = egui::Rect::from_min_size(
-                                bar_rect.min,
-                                egui::vec2(pac_width, bar_rect.height()),
-                            );
-                            ui.painter().rect_filled(pac_rect, 3.0, colors.blue);
-                        }
-                        if cache.aur_bytes > 0 {
-                            let gap = if pac_width > 2.0 { 2.0 } else { 0.0 };
-                            let aur_left =
-                                (bar_rect.left() + pac_width + gap).min(bar_rect.right());
-                            if bar_rect.right() - aur_left >= 2.0 {
-                                let aur_rect = egui::Rect::from_min_max(
-                                    egui::pos2(aur_left, bar_rect.top()),
-                                    bar_rect.right_bottom(),
-                                );
-                                ui.painter().rect_filled(aur_rect, 3.0, colors.warning);
-                            }
-                        }
-                        ui.add_space(10.0);
-                    }
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    for (label, bytes, files, dot) in [
-                        (
-                            s.maint_cache_pacman,
-                            cache.pacman_bytes,
-                            cache.pacman_files,
-                            Some(colors.blue),
-                        ),
-                        (
-                            s.maint_cache_aur,
-                            cache.aur_bytes,
-                            cache.aur_files,
-                            Some(colors.warning),
-                        ),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if let Some(color) = dot {
-                                let (dot_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(8.0, 14.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(dot_rect.center(), 3.5, color);
-                            }
-                            ui.label(RichText::new(label).size(12.5).color(colors.secondary));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} · {}",
-                                            maintenance::format_bytes(bytes),
-                                            self.lang.plural(files, s.file_one, s.file_many)
-                                        ))
-                                        .size(12.5)
-                                        .monospace()
-                                        .color(colors.text),
-                                    );
-                                },
-                            );
-                        });
-                    }
-                    let y = ui.cursor().top() + 2.0;
-                    ui.painter().hline(
-                        ui.available_rect_before_wrap().x_range(),
-                        y,
-                        egui::Stroke::new(1.0, colors.separator),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(s.maint_cache_total)
-                                .size(12.5)
-                                .strong()
-                                .color(colors.text),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    maintenance::format_bytes(total),
-                                    self.lang.plural(
-                                        cache.pacman_files + cache.aur_files,
-                                        s.file_one,
-                                        s.file_many,
-                                    )
-                                ))
-                                .size(12.5)
-                                .strong()
-                                .monospace()
-                                .color(colors.text),
-                            );
-                        });
-                    });
-                    ui.add_space(12.0);
-                    let runnable = !self.running;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                        if design::pill_tone(
-                            ui,
-                            s.maint_cache_clean_old,
-                            runnable && capabilities.paccache && cache.pacman_bytes > 0,
-                            design::Tone::Secondary,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            operation = Some(Operation::CleanCache(CacheTarget::PacmanKeepRecent));
-                        }
-                        if design::pill_tone(
-                            ui,
-                            s.maint_cache_clean_unused,
-                            runnable && cache.pacman_bytes > 0,
-                            design::Tone::Secondary,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            operation = Some(Operation::CleanCache(CacheTarget::PacmanUnused));
-                        }
-                        if design::pill_tone(
-                            ui,
-                            s.maint_cache_clean_aur,
-                            runnable && capabilities.has_aur_helper() && cache.aur_bytes > 0,
-                            design::Tone::Secondary,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            operation = Some(Operation::CleanCache(CacheTarget::Aur));
-                        }
-                    });
-                });
-                let pacnew = report.pacnew_files.clone();
-                design::card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    design::section_card_header(
-                        ui,
-                        design::NavIcon::News,
-                        s.maint_pacnew_title,
-                        s.maint_pacnew_desc,
-                        |_| {},
-                    );
-                    ui.add_space(10.0);
-                    if pacnew.is_empty() {
-                        ui.label(
-                            RichText::new(s.maint_pacnew_empty)
-                                .size(13.0)
-                                .color(colors.secondary),
-                        );
-                    } else {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        for (index, file) in pacnew.iter().enumerate() {
-                            if index > 0 {
-                                let y = ui.cursor().top();
-                                ui.painter().hline(
-                                    ui.available_rect_before_wrap().x_range(),
-                                    y,
-                                    egui::Stroke::new(1.0, colors.separator),
-                                );
-                            }
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                design::aligned_tag(ui, &file.kind, design::Notice::Warning, 64.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&file.path).size(12.0).monospace(),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        }
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(colors.control)
-                            .corner_radius(8)
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                                    ui.label(
-                                        RichText::new(s.maint_pacnew_hint)
-                                            .size(12.0)
-                                            .color(colors.secondary),
-                                    );
-                                    egui::Frame::new()
-                                        .fill(colors.background)
-                                        .stroke(egui::Stroke::new(1.0, colors.separator))
-                                        .corner_radius(5)
-                                        .inner_margin(egui::Margin::symmetric(6, 2))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("sudo pacdiff")
-                                                    .size(11.5)
-                                                    .monospace()
-                                                    .color(colors.text),
-                                            );
-                                        });
-                                });
-                            });
-                    }
-                });
-                let history = report.history.clone();
-                let entries: Vec<&maintenance::HistoryEntry> = history
-                    .iter()
-                    .filter(|entry| {
-                        filter.is_empty()
-                            || format!("{} {} {}", entry.date, entry.package, entry.details)
-                                .to_lowercase()
-                                .contains(&filter)
-                    })
-                    .collect();
-                design::card_frame(ui.ctx()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    design::section_card_header(
-                        ui,
-                        design::NavIcon::Updates,
-                        s.maint_history_title,
-                        "",
-                        |_| {},
-                    );
-                    ui.add_space(10.0);
-                    if entries.is_empty() {
-                        ui.label(
-                            RichText::new(s.maint_history_empty)
-                                .size(13.0)
-                                .color(colors.secondary),
-                        );
-                    }
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    let mut current = String::new();
-                    for entry in entries {
-                        if entry.date != current {
-                            if !current.is_empty() {
-                                ui.add_space(6.0);
-                            }
-                            current = entry.date.clone();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                ui.label(
-                                    RichText::new(&current)
-                                        .size(11.5)
-                                        .strong()
-                                        .color(colors.secondary),
-                                );
-                                let rest = ui.available_rect_before_wrap();
-                                ui.painter().hline(
-                                    rest.x_range(),
-                                    rest.center().y,
-                                    egui::Stroke::new(1.0, colors.separator),
-                                );
-                            });
-                            ui.add_space(2.0);
-                        }
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            ui.add_sized(
-                                [46.0, 20.0],
-                                egui::Label::new(
-                                    RichText::new(&entry.time)
-                                        .size(12.0)
-                                        .monospace()
-                                        .color(colors.secondary),
-                                ),
-                            );
-                            let (label, notice) = match entry.action {
-                                maintenance::HistoryAction::Installed => {
-                                    (s.maint_history_installed, design::Notice::Info)
-                                }
-                                maintenance::HistoryAction::Upgraded => {
-                                    (s.maint_history_upgraded, design::Notice::Warning)
-                                }
-                                maintenance::HistoryAction::Removed => {
-                                    (s.maint_history_removed, design::Notice::Error)
-                                }
-                            };
-                            design::aligned_tag(ui, label, notice, 82.0);
+                        for warning in &report.warnings {
                             ui.add(
-                                egui::Label::new(RichText::new(&entry.package).size(13.0).strong())
-                                    .truncate(),
+                                egui::Label::new(RichText::new(warning).size(12.5))
+                                    .wrap()
+                                    .selectable(false),
                             );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&entry.details)
-                                                .size(12.0)
-                                                .monospace()
-                                                .color(colors.secondary),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                        });
-                    }
-                });
-                for warning in &report.warnings {
-                    ui.label(RichText::new(warning).size(12.0).color(colors.secondary));
+                        }
+                    });
+                }
+                let orphans_open = self.maintenance_open.contains("orphans");
+                let orphans_expandable = !orphans.is_empty();
+                let orphans_status = if orphans_expandable {
+                    design::Status::Attention(&orphans_summary)
+                } else {
+                    design::Status::Success(s.maint_none)
+                };
+                let card = design::disclosure_card(
+                    ui,
+                    egui::Id::new(("maintenance", "orphans")),
+                    s.maint_orphans_title,
+                    orphans_open,
+                    orphans_expandable,
+                    |ui| {
+                        maintenance_card_header(
+                            ui,
+                            design::NavIcon::Package,
+                            design::Tint::Orange,
+                            s.maint_orphans_title,
+                            s.maint_orphans_subtitle,
+                            orphans_status,
+                        );
+                    },
+                    |ui| self.orphans_body(ui, orphans, &mut operation),
+                );
+                if card.toggled {
+                    self.toggle_maintenance_section("orphans");
+                }
+                let cache_open = self.maintenance_open.contains("cache");
+                let cache_status = if cache_bytes > 0 {
+                    design::Status::Text(&cache_summary)
+                } else {
+                    design::Status::Success(s.maint_cache_empty)
+                };
+                let card = design::disclosure_card(
+                    ui,
+                    egui::Id::new(("maintenance", "cache")),
+                    s.maint_cache_title,
+                    cache_open,
+                    true,
+                    |ui| {
+                        maintenance_card_header(
+                            ui,
+                            design::NavIcon::Archive,
+                            design::Tint::Blue,
+                            s.maint_cache_title,
+                            s.maint_cache_subtitle,
+                            cache_status,
+                        );
+                    },
+                    |ui| self.cache_body(ui, cache, &mut operation),
+                );
+                if card.toggled {
+                    self.toggle_maintenance_section("cache");
+                }
+                let pacnew_open = self.maintenance_open.contains("pacnew");
+                let pacnew_expandable = !pacnew.is_empty();
+                let pacnew_status = if pacnew_expandable {
+                    design::Status::Attention(&pacnew_summary)
+                } else {
+                    design::Status::Success(s.maint_none)
+                };
+                let card = design::disclosure_card(
+                    ui,
+                    egui::Id::new(("maintenance", "pacnew")),
+                    s.maint_pacnew_title,
+                    pacnew_open,
+                    pacnew_expandable,
+                    |ui| {
+                        maintenance_card_header(
+                            ui,
+                            design::NavIcon::Document,
+                            design::Tint::Indigo,
+                            s.maint_pacnew_title,
+                            s.maint_pacnew_subtitle,
+                            pacnew_status,
+                        );
+                    },
+                    |ui| self.pacnew_body(ui, pacnew),
+                );
+                if card.toggled {
+                    self.toggle_maintenance_section("pacnew");
+                }
+                let history_open = self.maintenance_open.contains("history");
+                let history_expandable = !history.is_empty();
+                let card = design::disclosure_card(
+                    ui,
+                    egui::Id::new(("maintenance", "history")),
+                    s.maint_history_title,
+                    history_open,
+                    history_expandable,
+                    |ui| {
+                        maintenance_card_header(
+                            ui,
+                            design::NavIcon::Clock,
+                            design::Tint::Gray,
+                            s.maint_history_title,
+                            s.maint_history_subtitle,
+                            design::Status::Text(&history_summary),
+                        );
+                    },
+                    |ui| self.history_body(ui, history),
+                );
+                if card.toggled {
+                    self.toggle_maintenance_section("history");
                 }
                 ui.add_space(28.0);
             });
         if let Some(operation) = operation {
             self.ask(operation);
+        }
+    }
+    /// Alterna uma seção da manutenção e guarda a escolha na configuração.
+    fn toggle_maintenance_section(&mut self, section: &'static str) {
+        if !self.maintenance_open.remove(section) {
+            self.maintenance_open.insert(section);
+        }
+        let mut ids: Vec<&'static str> = MAINTENANCE_SECTIONS
+            .iter()
+            .copied()
+            .filter(|id| self.maintenance_open.contains(id))
+            .collect();
+        ids.sort_unstable();
+        self.config.maintenance_open = ids.into_iter().map(str::to_owned).collect();
+        self.save_config();
+    }
+    /// Linhas dos órfãos, com o total que a remoção libera no rodapé.
+    fn orphans_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        orphans: &[maintenance::OrphanPackage],
+        operation: &mut Option<Operation>,
+    ) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (index, orphan) in orphans.iter().enumerate() {
+            if index > 0 {
+                separator_line(ui, colors.separator, 0.0);
+            }
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(0, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add(
+                            egui::Label::new(RichText::new(&orphan.name).size(13.5).strong())
+                                .truncate()
+                                .selectable(false),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&orphan.version)
+                                    .size(12.0)
+                                    .color(colors.secondary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&orphan.installed_size)
+                                        .size(12.5)
+                                        .color(colors.secondary),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&orphan.description)
+                                .size(12.0)
+                                .color(colors.secondary),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                });
+        }
+        separator_line(ui, colors.separator, 0.0);
+        ui.add_space(10.0);
+        let names: Vec<String> = orphans.iter().map(|orphan| orphan.name.clone()).collect();
+        let can_remove =
+            !names.is_empty() && self.allowed(&Operation::RemoveOrphans(names.clone()));
+        let frees = s.maint_orphans_frees.replace(
+            "{size}",
+            &maintenance::format_bytes(maintenance::orphans_total(orphans)),
+        );
+        centered_row(ui, 28.0, |row| {
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                if design::pill_tone(
+                    row,
+                    s.maint_orphans_remove,
+                    can_remove,
+                    design::Tone::Danger,
+                    0.0,
+                )
+                .clicked()
+                {
+                    *operation = Some(Operation::RemoveOrphans(names.clone()));
+                }
+                row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                    row.add(
+                        egui::Label::new(RichText::new(frees).size(12.5).color(colors.secondary))
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+            });
+        });
+    }
+    /// Barra de capacidade, totais e as três limpezas possíveis do cache.
+    fn cache_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        cache: &maintenance::CacheStats,
+        operation: &mut Option<Operation>,
+    ) {
+        let s = self.s();
+        let lang = self.lang;
+        let colors = design::palette(ui.ctx());
+        let total = cache_total(cache);
+        let (bar, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+        ui.painter().rect_filled(bar, 4.0, colors.control);
+        let both = cache.pacman_bytes > 0 && cache.aur_bytes > 0;
+        let gap = if both { 2.0 } else { 0.0 };
+        let usable = (bar.width() - gap).max(0.0);
+        let pacman_width = if total > 0 {
+            (usable * cache.pacman_bytes as f32 / total as f32).round()
+        } else {
+            0.0
+        };
+        if cache.pacman_bytes > 0 {
+            let rect =
+                egui::Rect::from_min_size(bar.min, egui::vec2(pacman_width.max(2.0), bar.height()));
+            ui.painter().rect_filled(rect, 4.0, colors.blue);
+        }
+        if cache.aur_bytes > 0 {
+            let left = bar.left() + pacman_width + gap;
+            if bar.right() - left >= 2.0 {
+                let rect =
+                    egui::Rect::from_min_max(egui::pos2(left, bar.top()), bar.right_bottom());
+                ui.painter().rect_filled(rect, 4.0, colors.orange);
+            }
+        }
+        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (label, bytes, files, dot) in [
+            (
+                s.maint_cache_pacman,
+                cache.pacman_bytes,
+                cache.pacman_files,
+                colors.blue,
+            ),
+            (
+                s.maint_cache_aur,
+                cache.aur_bytes,
+                cache.aur_files,
+                colors.orange,
+            ),
+        ] {
+            centered_row(ui, 22.0, |row| {
+                row.spacing_mut().item_spacing.x = 8.0;
+                let (rect, _) =
+                    row.allocate_exact_size(egui::vec2(7.0, 14.0), egui::Sense::hover());
+                row.painter().circle_filled(rect.center(), 3.5, dot);
+                row.add(egui::Label::new(RichText::new(label).size(13.0)).selectable(false));
+                row.add(
+                    egui::Label::new(
+                        RichText::new(lang.plural(files, s.file_one, s.file_many))
+                            .size(12.0)
+                            .color(colors.secondary),
+                    )
+                    .selectable(false),
+                );
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    row.add(
+                        egui::Label::new(
+                            RichText::new(maintenance::format_bytes(bytes)).size(13.0),
+                        )
+                        .selectable(false),
+                    );
+                });
+            });
+        }
+        ui.add_space(10.0);
+        separator_line(ui, colors.separator, 0.0);
+        ui.add_space(8.0);
+        centered_row(ui, 20.0, |row| {
+            row.add(
+                egui::Label::new(
+                    RichText::new(s.maint_cache_total)
+                        .font(design::bold_font(13.0))
+                        .color(colors.text),
+                )
+                .selectable(false),
+            );
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                row.add(
+                    egui::Label::new(
+                        RichText::new(maintenance::format_bytes(total))
+                            .font(design::bold_font(13.0))
+                            .color(colors.text),
+                    )
+                    .selectable(false),
+                );
+            });
+        });
+        ui.add_space(12.0);
+        let paccache = self
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.paccache);
+        let aur_helper = self
+            .capabilities
+            .as_ref()
+            .is_some_and(Capabilities::has_aur_helper);
+        let keep_recent = Operation::CleanCache(CacheTarget::PacmanKeepRecent);
+        let unused = Operation::CleanCache(CacheTarget::PacmanUnused);
+        let aur = Operation::CleanCache(CacheTarget::Aur);
+        let old_enabled = cache.pacman_bytes > 0 && self.allowed(&keep_recent);
+        let unused_enabled = cache.pacman_bytes > 0 && self.allowed(&unused);
+        let aur_enabled = cache.aur_bytes > 0 && self.allowed(&aur);
+        let old_description = if paccache {
+            s.maint_cache_old_desc
+        } else {
+            s.maint_cache_old_missing
+        };
+        let aur_description = if aur_helper {
+            s.maint_cache_aur_desc
+        } else {
+            s.maint_cache_aur_missing
+        };
+        egui::Frame::new()
+            .fill(colors.background)
+            .stroke(egui::Stroke::new(1.0, colors.separator))
+            .corner_radius(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if cache_action_row(
+                    ui,
+                    s.maint_cache_clean_old,
+                    old_description,
+                    old_enabled,
+                    s.maint_clean,
+                ) {
+                    *operation = Some(keep_recent.clone());
+                }
+                separator_line(ui, colors.separator, 14.0);
+                if cache_action_row(
+                    ui,
+                    s.maint_cache_clean_unused,
+                    s.maint_cache_unused_desc,
+                    unused_enabled,
+                    s.maint_clean,
+                ) {
+                    *operation = Some(unused.clone());
+                }
+                separator_line(ui, colors.separator, 14.0);
+                if cache_action_row(
+                    ui,
+                    s.maint_cache_clean_aur,
+                    aur_description,
+                    aur_enabled,
+                    s.maint_clean,
+                ) {
+                    *operation = Some(aur.clone());
+                }
+            });
+    }
+    /// Arquivos `.pacnew` com caminho copiável e o comando de mesclagem.
+    fn pacnew_body(&mut self, ui: &mut egui::Ui, files: &[maintenance::PacnewFile]) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (index, file) in files.iter().enumerate() {
+            if index > 0 {
+                separator_line(ui, colors.separator, 0.0);
+            }
+            let (name, directory) = maintenance::split_path(&file.path);
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(0, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let block_height = text_block_height(
+                        ui,
+                        [
+                            (
+                                name.to_owned(),
+                                egui::FontId::proportional(13.5),
+                                colors.text,
+                            ),
+                            (
+                                directory.to_owned(),
+                                egui::FontId::proportional(12.0),
+                                colors.secondary,
+                            ),
+                        ],
+                        1.0,
+                    );
+                    centered_row(ui, block_height.max(28.0), |row| {
+                        row.spacing_mut().item_spacing.x = 10.0;
+                        let (rect, _) =
+                            row.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        glyph_at(row, rect, design::NavIcon::Document, colors.secondary);
+                        text_block_cell(
+                            row,
+                            (row.available_width() - 130.0).max(140.0),
+                            block_height,
+                            |cell| {
+                                cell.spacing_mut().item_spacing.y = 1.0;
+                                cell.add(
+                                    egui::Label::new(RichText::new(name).size(13.5))
+                                        .truncate()
+                                        .selectable(false),
+                                );
+                                cell.add(
+                                    egui::Label::new(
+                                        RichText::new(directory).size(12.0).color(colors.secondary),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            },
+                        );
+                        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                            if design::icon_button(
+                                row,
+                                design::NavIcon::Copy,
+                                s.maint_pacnew_copy_path,
+                            )
+                            .clicked()
+                            {
+                                row.ctx().copy_text(file.path.clone());
+                            }
+                            design::aligned_tag(row, &file.kind, design::Notice::Warning, 64.0);
+                        });
+                    });
+                });
+        }
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(colors.control)
+            .corner_radius(8)
+            .inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 10,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(s.maint_pacnew_hint)
+                            .size(12.5)
+                            .color(colors.secondary),
+                    )
+                    .wrap()
+                    .selectable(false),
+                );
+                ui.add_space(6.0);
+                centered_row(ui, 24.0, |row| {
+                    row.spacing_mut().item_spacing.x = 8.0;
+                    egui::Frame::new()
+                        .fill(colors.background)
+                        .stroke(egui::Stroke::new(1.0, colors.separator))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin {
+                            left: 8,
+                            right: 8,
+                            top: 3,
+                            bottom: 3,
+                        })
+                        .show(row, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("sudo pacdiff")
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(colors.text),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    design::copy_button(row, "pacdiff_copy", "sudo pacdiff", s.copy, s.copied);
+                });
+            });
+    }
+    /// Histórico agrupado por dia, com filtro por ação e paginação incremental.
+    fn history_body(&mut self, ui: &mut egui::Ui, history: &[maintenance::HistoryEntry]) {
+        let s = self.s();
+        let lang = self.lang;
+        let colors = design::palette(ui.ctx());
+        let today = i18n::today_utc();
+        let labels = [
+            s.maint_history_all,
+            s.maint_filter_installed,
+            s.maint_filter_upgraded,
+            s.maint_filter_removed,
+        ];
+        design::segmented_control(ui, "maintenance_filter", &labels, &mut self.history_filter);
+        ui.add_space(10.0);
+        let filter = self.query.trim().to_lowercase();
+        let mut entries: Vec<&maintenance::HistoryEntry> = history
+            .iter()
+            .filter(|entry| {
+                let segment = match self.history_filter {
+                    1 => entry.action == maintenance::HistoryAction::Installed,
+                    2 => entry.action == maintenance::HistoryAction::Upgraded,
+                    3 => entry.action == maintenance::HistoryAction::Removed,
+                    _ => true,
+                };
+                segment
+                    && (filter.is_empty()
+                        || format!("{} {} {}", entry.date, entry.package, entry.details)
+                            .to_lowercase()
+                            .contains(&filter))
+            })
+            .collect();
+        if entries.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(s.maint_history_no_match)
+                        .size(13.0)
+                        .color(colors.secondary),
+                )
+                .selectable(false),
+            );
+            return;
+        }
+        let more = entries.len() > self.history_limit;
+        entries.truncate(self.history_limit.max(1));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut current = String::new();
+        for entry in entries {
+            let day = i18n::parse_iso_date(&entry.date)
+                .map(|date| lang.relative_day(date, today))
+                .unwrap_or_else(|| entry.date.clone());
+            if day != current {
+                if !current.is_empty() {
+                    ui.add_space(10.0);
+                }
+                current = day.clone();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&day)
+                                .size(12.0)
+                                .strong()
+                                .color(colors.secondary),
+                        )
+                        .selectable(false),
+                    );
+                    let rest = ui.available_rect_before_wrap();
+                    ui.painter().hline(
+                        rest.x_range(),
+                        rest.center().y,
+                        egui::Stroke::new(1.0, colors.separator),
+                    );
+                });
+                ui.add_space(4.0);
+            }
+            history_row(ui, entry, &colors);
+        }
+        if more {
+            ui.add_space(8.0);
+            if design::subtle_button(ui, s.maint_history_more, true).clicked() {
+                self.history_limit += 30;
+            }
         }
     }
     fn queue_modal(&mut self, ctx: &egui::Context) {
@@ -2265,6 +2906,7 @@ impl Store {
 }
 impl eframe::App for Store {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        design::track_focus_visibility(root.ctx());
         let context = root.ctx().clone();
         let ctx = &context;
         self.ctx = context.clone();
@@ -2297,6 +2939,7 @@ impl eframe::App for Store {
         {
             self.close_package();
         }
+        let unread_news = self.unread_news().len();
         egui::Panel::left("navigation")
             .exact_size(230.0)
             .resizable(false)
@@ -2362,6 +3005,7 @@ impl eframe::App for Store {
                                     .hint_text(match self.tab {
                                         Tab::Installed => s.search_filter_installed,
                                         Tab::Updates => s.search_filter_updates,
+                                        Tab::News => s.search_filter_news,
                                         Tab::Maintenance => s.search_filter_maintenance,
                                         _ => s.search_packages,
                                     })
@@ -2439,6 +3083,7 @@ impl eframe::App for Store {
                     ),
                     (Tab::Installed, s.nav_installed, design::NavIcon::Installed),
                     (Tab::Updates, s.nav_updates, design::NavIcon::Updates),
+                    (Tab::News, s.nav_news, design::NavIcon::News),
                     (
                         Tab::Maintenance,
                         s.nav_maintenance,
@@ -2473,6 +3118,7 @@ impl eframe::App for Store {
                         Color32::TRANSPARENT.lerp_to_gamma(colors.nav_hover, hover)
                     };
                     ui.painter().rect_filled(rect, 8.0, fill);
+                    design::focus_ring(ui, &response, rect, 8);
                     let mut child = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(rect.shrink2(egui::vec2(10.0, 8.0)))
@@ -2490,6 +3136,11 @@ impl eframe::App for Store {
                     if tab == Tab::Updates && !self.updates.is_empty() {
                         child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             design::badge(ui, &self.updates.len().to_string(), true);
+                        });
+                    }
+                    if tab == Tab::News && unread_news > 0 {
+                        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            design::badge(ui, &unread_news.to_string(), false);
                         });
                     }
                     if response.clicked() {
@@ -2594,11 +3245,16 @@ impl eframe::App for Store {
                     self.maintenance_page(ui);
                     return;
                 }
+                if self.tab == Tab::News {
+                    self.news_page(ui);
+                    return;
+                }
                 let browsing = self.tab == Tab::Explore && self.query.trim().is_empty();
                 let loading = match self.tab {
                     Tab::Explore => self.searching || self.search_due.is_some(),
                     Tab::Installed => self.installed_loading,
                     Tab::Updates => self.updates_loading,
+                    Tab::News => self.news_loading,
                     Tab::Categories => self.catalog_loading,
                     Tab::Maintenance => self.maintenance_loading,
                 };
@@ -2636,6 +3292,7 @@ impl eframe::App for Store {
                     Tab::Explore => s.title_search_results,
                     Tab::Installed => s.title_installed,
                     Tab::Updates => s.title_updates,
+                    Tab::News => s.title_news,
                     Tab::Categories => s.title_categories,
                     Tab::Maintenance => s.title_maintenance,
                 };
@@ -2657,6 +3314,7 @@ impl eframe::App for Store {
                     Tab::Updates if n == 1 => s.one_update_available.to_owned(),
                     Tab::Updates => format!("{n} {}", s.updates_available_suffix),
                     Tab::Maintenance => s.subtitle_maintenance.to_owned(),
+                    Tab::News => s.subtitle_news.to_owned(),
                     Tab::Categories => format!(
                         "{} · {}",
                         category_title,
@@ -2732,7 +3390,7 @@ impl eframe::App for Store {
                     _ => {}
                 });
                 if self.tab == Tab::Updates {
-                    self.news_card(ui);
+                    self.news_notice(ui);
                 }
                 if browsing {
                     self.explore(ui);
@@ -2858,7 +3516,9 @@ impl eframe::App for Store {
             let dark = ctx.theme() == egui::Theme::Dark;
             let mut proceed = false;
             let mut cancel = false;
+            let mut read_news: Option<String> = None;
             let destructive = has_removal(&operation);
+            let upgrading = matches!(operation, Operation::Upgrade);
             let modal = egui::Modal::new(egui::Id::new("confirm_operation"))
                 .backdrop_color(Color32::from_black_alpha(if dark { 150 } else { 80 }))
                 .frame(
@@ -2949,6 +3609,29 @@ impl eframe::App for Store {
                         ui.add_space(2.0);
                         design::callout(ui, design::Notice::Warning, note);
                     }
+                    if upgrading && let Some(newest) = self.unread_news().first().cloned() {
+                        design::callout_with(ui, design::Notice::Warning, |ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(s.confirm_news_note)
+                                        .size(12.5)
+                                        .color(colors.text),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(egui::Label::new(design::heading(&newest.title, 13.0)).wrap());
+                            // O botão tem 9 px de margem interna: recuar a linha
+                            // alinha o texto com a borda esquerda do parágrafo.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.add_space(-9.0);
+                                if design::subtle_button(ui, s.confirm_news_read, true).clicked() {
+                                    read_news = Some(newest.link.clone());
+                                }
+                            });
+                        });
+                    }
                     if destructive {
                         ui.add_space(2.0);
                         design::checkbox_row(
@@ -2985,7 +3668,10 @@ impl eframe::App for Store {
                         },
                     );
                 });
-            if proceed {
+            if let Some(link) = read_news {
+                self.confirm = None;
+                self.open_news(&link);
+            } else if proceed {
                 self.confirm = None;
                 self.execute(with_recursion(operation, self.remove_recursive));
             } else if cancel || modal.should_close() {
@@ -3103,6 +3789,145 @@ fn with_recursion(operation: Operation, recursive: bool) -> Operation {
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
+
+/// Data curta de um timestamp, com o ano apenas quando não é o ano corrente.
+fn short_date_label(lang: Lang, timestamp: i64, today: (i64, u32, u32)) -> String {
+    let (year, month, day) = i18n::date_of_timestamp(timestamp);
+    lang.short_date(year, month, day, year != today.0)
+}
+
+/// `Hoje`, `Ontem`, `há N dias` ou a data curta de um timestamp da notícia.
+fn relative_day_label(lang: Lang, timestamp: i64, today: (i64, u32, u32)) -> String {
+    lang.relative_day(i18n::date_of_timestamp(timestamp), today)
+}
+
+/// Data curta seguida do dia relativo, sem repetir a mesma data em notícias antigas.
+fn news_meta_label(lang: Lang, timestamp: i64, today: (i64, u32, u32)) -> String {
+    let date = short_date_label(lang, timestamp, today);
+    let relative = relative_day_label(lang, timestamp, today);
+    if date == relative {
+        date
+    } else {
+        format!("{date} · {relative}")
+    }
+}
+
+/// True when the filter matches the title, the summary or the article text.
+fn news_matches(item: &news::NewsItem, query: &str) -> bool {
+    let mut haystack = format!("{} {}", item.title, item.summary);
+    for block in &item.body {
+        match block {
+            news::NewsBlock::Paragraph(spans) | news::NewsBlock::ListItem(spans) => {
+                for span in spans {
+                    haystack.push(' ');
+                    haystack.push_str(&span.text);
+                }
+            }
+            news::NewsBlock::Code(code) => {
+                haystack.push(' ');
+                haystack.push_str(code);
+            }
+        }
+    }
+    haystack.to_lowercase().contains(query)
+}
+
+/// Article body: paragraphs, hanging list items and command blocks.
+fn news_article(
+    ui: &mut egui::Ui,
+    item: &news::NewsItem,
+    s: &i18n::Strings,
+    open: &mut Option<String>,
+) {
+    let colors = design::palette(ui.ctx());
+    if item.body.is_empty() {
+        if !item.summary.is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(&item.summary).size(13.5).color(colors.text))
+                    .wrap()
+                    .selectable(true),
+            );
+        }
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (index, block) in item.body.iter().enumerate() {
+        if index > 0 {
+            let tight = matches!(
+                (&item.body[index - 1], block),
+                (news::NewsBlock::ListItem(_), news::NewsBlock::ListItem(_))
+            );
+            ui.add_space(if tight { 4.0 } else { 10.0 });
+        }
+        match block {
+            news::NewsBlock::Paragraph(spans) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    news_spans(ui, spans, open);
+                });
+            }
+            news::NewsBlock::ListItem(spans) => {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
+                    ui.painter().text(
+                        egui::pos2(rect.left(), rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "•",
+                        egui::FontId::proportional(13.5),
+                        colors.secondary,
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                news_spans(ui, spans, open);
+                            });
+                        },
+                    );
+                });
+            }
+            news::NewsBlock::Code(code) => {
+                design::code_block(ui, ("news_code", index), code, s.copy, s.copied);
+            }
+        }
+    }
+}
+
+/// Inline runs of an article block, one widget per span.
+fn news_spans(ui: &mut egui::Ui, spans: &[news::NewsSpan], open: &mut Option<String>) {
+    let colors = design::palette(ui.ctx());
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        let mut text = RichText::new(&span.text).size(13.5).color(colors.text);
+        if span.code {
+            text = text.monospace().size(12.5).background_color(colors.control);
+        } else if span.strong {
+            text = text.font(design::bold_font(13.5));
+        }
+        if span.emphasis {
+            text = text.italics();
+        }
+        match &span.link {
+            Some(url) => {
+                let link = ui.add(egui::Link::new(text.color(colors.blue)));
+                if link.clicked() {
+                    *open = Some(url.clone());
+                }
+                link.on_hover_text(url);
+            }
+            None => {
+                ui.add(egui::Label::new(text).wrap().selectable(true));
+            }
+        }
+    }
+}
+
 /// Título de seção com link opcional "Ver todos"; devolve se o link foi clicado.
 fn section_header(ui: &mut egui::Ui, title: &str, see_all: bool, label: &str) -> bool {
     let mut clicked = false;
@@ -3332,6 +4157,52 @@ fn package_groups(packages: &[Package], indices: &[usize]) -> Vec<Vec<usize>> {
         groups[position].push(index);
     }
     groups
+}
+/// Lays out the text of a package row, eliding it with an ellipsis once it no
+/// longer fits in `max_rows` lines of `line_height` pixels each.
+fn row_text(
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    line_height: f32,
+    max_rows: usize,
+    max_width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::text::TextFormat {
+            font_id: font,
+            color,
+            line_height: Some(line_height),
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width,
+        max_rows,
+        break_anywhere: max_rows == 1,
+        overflow_character: Some('…'),
+    };
+    job
+}
+/// Draws an already laid out line, keeping `text` as its hover tooltip.
+fn row_text_line(
+    ui: &mut egui::Ui,
+    salt: impl egui::AsIdSalt,
+    origin: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    text: &str,
+) {
+    let mut line_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(egui::Rect::from_min_size(origin, galley.size())),
+    );
+    line_ui
+        .add(egui::Label::new(egui::WidgetText::Galley(galley)).selectable(false))
+        .on_hover_text(text);
 }
 fn columns(width: f32) -> usize {
     if width >= 960.0 {
@@ -3630,6 +4501,281 @@ fn modal_icon(ui: &mut egui::Ui, colors: design::Palette, icon: design::NavIcon)
         },
     );
     ui.add_space(6.0);
+}
+/// Cabeçalho de uma seção da manutenção: bloco de ícone, título e subtítulo à
+/// esquerda e o estado da seção à direita.
+fn maintenance_card_header(
+    ui: &mut egui::Ui,
+    icon: design::NavIcon,
+    tint: design::Tint,
+    title: &str,
+    subtitle: &str,
+    status: design::Status,
+) {
+    let colors = design::palette(ui.ctx());
+    let status_width = maintenance_status_width(ui, &status);
+    let block_height = text_block_height(
+        ui,
+        [
+            (title.to_owned(), design::bold_font(14.0), colors.text),
+            (
+                subtitle.to_owned(),
+                egui::FontId::proportional(12.5),
+                colors.secondary,
+            ),
+        ],
+        2.0,
+    );
+    ui.spacing_mut().item_spacing.x = 12.0;
+    design::icon_tile(ui, icon, tint, 32.0);
+    let text_width = (ui.available_width() - status_width - 12.0).max(120.0);
+    text_block_cell(ui, text_width, block_height, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add(
+            egui::Label::new(design::heading(title, 14.0))
+                .truncate()
+                .selectable(false),
+        );
+        ui.add(
+            egui::Label::new(RichText::new(subtitle).size(12.5).color(colors.secondary))
+                .truncate()
+                .selectable(false),
+        );
+    });
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        design::status_label(ui, status);
+    });
+}
+
+/// Linha de altura fixa em que todas as células compartilham o mesmo centro
+/// vertical. Sem isso um filho de altura zero nasce no meio da linha e o
+/// conteúdo escorre para baixo.
+fn centered_row(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut row);
+    rect
+}
+
+/// Célula de largura fixa, com o conteúdo centrado na altura da linha.
+fn fixed_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let height = ui.available_height();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width);
+            add(ui);
+        },
+    );
+}
+
+/// Bloco de texto de altura conhecida, alinhado no topo da célula.
+fn text_block_cell(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, height),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(width);
+            add(ui);
+        },
+    );
+}
+
+/// Altura de um bloco de linhas de texto, somando o espaço entre elas.
+fn text_block_height(
+    ui: &egui::Ui,
+    lines: impl IntoIterator<Item = (String, egui::FontId, egui::Color32)>,
+    spacing: f32,
+) -> f32 {
+    let mut height = 0.0;
+    for (index, (text, font, color)) in lines.into_iter().enumerate() {
+        if index > 0 {
+            height += spacing;
+        }
+        height += ui.painter().layout_no_wrap(text, font, color).size().y;
+    }
+    height
+}
+
+/// Largura que o estado do cabeçalho precisa, para o título encolher no lugar
+/// de empurrá-lo para fora do cartão.
+fn maintenance_status_width(ui: &egui::Ui, status: &design::Status) -> f32 {
+    let (text, glyph) = match status {
+        design::Status::Text(text) => (*text, 0.0),
+        design::Status::Attention(text) => (*text, 13.0),
+        design::Status::Success(text) => (*text, 20.0),
+        design::Status::Loading(text) => (*text, 19.0),
+    };
+    let width = ui
+        .painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(12.5),
+            design::palette(ui.ctx()).secondary,
+        )
+        .size()
+        .x;
+    width + glyph
+}
+
+/// Linha de 1 px na largura atual, recuada à esquerda como as listas do iOS.
+fn separator_line(ui: &mut egui::Ui, color: egui::Color32, inset: f32) {
+    let range = ui.available_rect_before_wrap().x_range();
+    let y = ui.cursor().top();
+    ui.painter().hline(
+        egui::Rangef::new(range.min + inset, range.max),
+        y,
+        egui::Stroke::new(1.0, color),
+    );
+}
+
+/// Desenha um glifo de navegação numa cor explícita, dentro de `rect`.
+fn glyph_at(ui: &mut egui::Ui, rect: egui::Rect, icon: design::NavIcon, color: egui::Color32) {
+    let side = rect.width().min(rect.height());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_center_size(
+                rect.center(),
+                egui::vec2(side, side),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.visuals_mut().override_text_color = Some(color);
+    design::line_icon(&mut child, icon, side);
+}
+
+/// Linha de ação do cache: título, explicação e a cápsula de limpar.
+fn cache_action_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    enabled: bool,
+    clean: &str,
+) -> bool {
+    let colors = design::palette(ui.ctx());
+    let mut clicked = false;
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 11,
+            bottom: 11,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let text_width = (ui.available_width() - 96.0).max(140.0);
+            let title_height = ui
+                .painter()
+                .layout_no_wrap(
+                    title.to_owned(),
+                    egui::FontId::proportional(13.5),
+                    colors.text,
+                )
+                .size()
+                .y;
+            let description_height = ui
+                .painter()
+                .layout(
+                    description.to_owned(),
+                    egui::FontId::proportional(12.0),
+                    colors.secondary,
+                    text_width,
+                )
+                .size()
+                .y;
+            let block_height = title_height + 2.0 + description_height;
+            centered_row(ui, block_height.max(28.0), |row| {
+                row.spacing_mut().item_spacing.x = 12.0;
+                text_block_cell(row, text_width, block_height, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(13.5))
+                            .truncate()
+                            .selectable(false),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description)
+                                .size(12.0)
+                                .color(colors.secondary),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                });
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    clicked = design::pill_tone(row, clean, enabled, design::Tone::Secondary, 84.0)
+                        .clicked();
+                });
+            });
+        });
+    clicked
+}
+
+/// Linha do histórico: hora, glifo da ação, pacote e versões à direita.
+fn history_row(ui: &mut egui::Ui, entry: &maintenance::HistoryEntry, colors: &design::Palette) {
+    let (icon, tint) = match entry.action {
+        maintenance::HistoryAction::Installed => (design::NavIcon::Plus, design::Tint::Green),
+        maintenance::HistoryAction::Upgraded => (design::NavIcon::ArrowUp, design::Tint::Blue),
+        maintenance::HistoryAction::Removed => (design::NavIcon::Minus, design::Tint::Red),
+    };
+    let details = entry.details.replace(" -> ", " → ");
+    let details_width = ui
+        .painter()
+        .layout_no_wrap(
+            details.clone(),
+            egui::FontId::monospace(12.0),
+            colors.secondary,
+        )
+        .size()
+        .x;
+    centered_row(ui, 28.0, |row| {
+        row.spacing_mut().item_spacing.x = 10.0;
+        fixed_cell(row, 44.0, |cell| {
+            cell.add(
+                egui::Label::new(
+                    RichText::new(&entry.time)
+                        .size(12.0)
+                        .monospace()
+                        .color(colors.secondary),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        });
+        let (rect, _) = row.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        row.painter()
+            .circle_filled(rect.center(), 8.0, design::tint_color(row.ctx(), tint));
+        glyph_at(row, rect.shrink(3.0), icon, egui::Color32::WHITE);
+        let name_width = (row.available_width() - details_width - 12.0).max(80.0);
+        fixed_cell(row, name_width, |cell| {
+            cell.add(
+                egui::Label::new(RichText::new(&entry.package).size(13.5))
+                    .truncate()
+                    .selectable(false),
+            );
+        });
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            row.add(
+                egui::Label::new(
+                    RichText::new(details)
+                        .size(12.0)
+                        .monospace()
+                        .color(colors.secondary),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        });
+    });
 }
 fn cache_total(cache: &maintenance::CacheStats) -> u64 {
     cache.pacman_bytes + cache.aur_bytes
@@ -4058,6 +5204,60 @@ mod tests {
         }
     }
     #[test]
+    fn grid_tiles_wrap_the_tagline_while_list_rows_keep_one_line() {
+        fn galleys(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        galleys(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        let mut package = store.demo_packages[0].clone();
+        package.icon_path = None;
+        package.name = "uncurated".into();
+        package.description =
+            "Navegue na web com privacidade, bloqueio de rastreadores e traducao integrada".into();
+        let tagline_of = |store: &mut Store, metadata: bool, width: f32| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let rect =
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(width, 80.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    store.package_row(&mut child, &package, metadata);
+                },
+            );
+            output.textures_delta.clear();
+            let mut found = Vec::new();
+            for shape in &output.shapes {
+                galleys(&shape.shape, &mut found);
+            }
+            found
+                .into_iter()
+                .find(|galley| galley.job.text == package.description)
+                .expect("the tagline is rendered")
+        };
+        let tile = tagline_of(&mut store, false, 340.0);
+        assert_eq!(tile.rows.len(), 2, "a grid tile wraps the tagline");
+        assert!(tile.elided, "the second line still elides the rest");
+        let row = tagline_of(&mut store, true, 650.0);
+        assert_eq!(row.rows.len(), 1, "a list row keeps a single line");
+        assert!(row.elided, "the single line is truncated");
+    }
+    #[test]
     fn categories_and_suggestions_follow_metadata_membership() {
         let store = demo();
         let catalog = catalog::demo(
@@ -4363,6 +5563,130 @@ mod tests {
         texts.iter().any(|text| text.contains(needle))
     }
 
+    /// Makes disclosure bodies open in a single frame, as after the animation.
+    fn instant_animations(ctx: &egui::Context) {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |style| style.animation_time = 0.0);
+        }
+    }
+
+    fn text_positions(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((
+                text.galley.job.text.clone(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    text_positions(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Renders inside a fixed empty area and returns every text with its rect.
+    fn render_positions(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        run: impl FnOnce(&mut egui::Ui),
+    ) -> (Vec<String>, Vec<(String, egui::Rect)>) {
+        let mut run = Some(run);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 1400.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(780.0, 1300.0)),
+                ));
+                if let Some(run) = run.take() {
+                    run(&mut child);
+                }
+            },
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+            text_positions(&clipped.shape, &mut positions);
+        }
+        (texts, positions)
+    }
+    /// Center of the first drawn text that contains `needle`.
+    fn text_center(positions: &[(String, egui::Rect)], needle: &str) -> egui::Pos2 {
+        positions
+            .iter()
+            .find(|(text, _)| text.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in {positions:?}"))
+            .1
+            .center()
+    }
+
+    #[test]
+    fn opening_news_keeps_the_search_text_unless_it_hides_the_item() {
+        let mut store = demo();
+        store.news = news::demo();
+        let link = store.news.items[0].link.clone();
+        store.query = "pacman".into();
+        store.open_news(&link);
+        assert_eq!(store.tab, Tab::News);
+        assert_eq!(store.query, "pacman", "a matching filter is kept");
+        store.tab = Tab::Explore;
+        store.query = "gimp".into();
+        store.open_news(&link);
+        assert!(
+            store.query.is_empty(),
+            "a filter that hides the item is cleared"
+        );
+        assert!(store.news_open.contains(&link));
+    }
+    #[test]
+    fn news_page_shows_errors_warnings_and_drops_stale_scroll_requests() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        store.news.warning = Some("Using an old cache".into());
+        store.error = Some("Could not open the link".into());
+        let target = store.news.items[1].link.clone();
+        store.news_scroll_to = Some(target);
+        // The filter hides the target, so its card is never drawn.
+        store.query = "pacman".into();
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(shows(&texts, "Could not open the link"), "{texts:?}");
+        assert!(shows(&texts, "Using an old cache"), "{texts:?}");
+        assert!(
+            store.news_scroll_to.is_none(),
+            "the request lives one frame"
+        );
+    }
+    #[test]
+    fn a_one_run_language_override_is_never_written_by_other_saves() {
+        let mut store = demo();
+        store.saved_language = LangPreference::PtBr;
+        store.config.language = LangPreference::PtBr;
+        // `--lang en` applies the language for this run only.
+        store.apply_language(LangPreference::En, false);
+        assert_eq!(store.lang, Lang::En);
+        store.config.maintenance_open = vec!["history".into()];
+        let saved = store.config_to_save();
+        assert_eq!(
+            saved.language,
+            LangPreference::PtBr,
+            "the override stays in memory"
+        );
+        assert_eq!(saved.maintenance_open, vec!["history".to_string()]);
+        // Choosing a language in Preferences does persist it.
+        store.apply_language(LangPreference::En, true);
+        assert_eq!(store.config_to_save().language, LangPreference::En);
+    }
     #[test]
     fn language_switch_translates_the_interface_without_touching_the_backend() {
         let ctx = egui::Context::default();
@@ -4393,36 +5717,475 @@ mod tests {
         );
     }
     #[test]
-    fn arch_news_card_lists_new_items_first_and_is_dismissible() {
+    fn updates_news_notice_lists_the_newest_unread_item_and_opens_it() {
         let ctx = egui::Context::default();
         design::install(&ctx);
         let mut store = demo();
         store.lang = Lang::PtBr;
         store.news = news::demo();
-        assert!(store.news.items.iter().any(|item| item.is_new));
-        let texts = render(&ctx, |ui| store.news_card(ui));
+        let newest = store.news.items[0].clone();
+        assert_eq!(store.unread_news().len(), 1);
+        let (texts, positions) = render_positions(&ctx, vec![], |ui| store.news_notice(ui));
         assert!(shows(&texts, "Notícias do Arch"), "{texts:?}");
-        assert!(shows(&texts, "NOVA"), "the new badge is shown");
-        assert!(
-            shows(&texts, &store.news.items[0].title),
-            "the newest item is listed first"
-        );
-        let older = store.news.items[1].title.clone();
-        assert!(
-            !shows(&texts, &older),
-            "older news stays collapsed by default"
-        );
-        store.news_expanded = true;
-        let texts = render(&ctx, |ui| store.news_card(ui));
-        assert!(shows(&texts, &older), "the toggle reveals older news");
-        store.news_dismissed = true;
-        let texts = render(&ctx, |ui| store.news_card(ui));
-        assert!(texts.is_empty(), "a dismissed banner draws nothing");
-        store.news_dismissed = false;
-        store.open_link("https://archlinux.org/news/");
-        assert_eq!(store.status, store.s().status_demo_noop);
-        assert!(store.error.is_none());
+        assert!(shows(&texts, &newest.title), "{texts:?}");
+        assert!(shows(&texts, "Ler"), "{texts:?}");
+        assert!(shows(&texts, "INTERVENÇÃO MANUAL"), "{texts:?}");
+        let target = text_center(&positions, "Ler");
+        for pressed in [true, false] {
+            render_positions(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(target),
+                    egui::Event::PointerButton {
+                        pos: target,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                |ui| store.news_notice(ui),
+            );
+        }
+        assert_eq!(store.tab, Tab::News);
+        assert!(store.news_open.contains(&newest.link));
+        assert!(!store.news_is_unread(&newest));
+        assert!(store.config.news_read.contains(&newest.link));
+        let texts = render(&ctx, |ui| store.news_notice(ui));
+        assert!(texts.is_empty(), "nothing unread, no notice: {texts:?}");
     }
+    #[test]
+    fn updates_news_notice_disappears_after_marking_everything_as_read() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        let texts = render(&ctx, |ui| store.news_notice(ui));
+        assert!(shows(&texts, "Arch news"), "{texts:?}");
+        store.mark_all_news_read();
+        assert!(store.unread_news().is_empty());
+        let texts = render(&ctx, |ui| store.news_notice(ui));
+        assert!(texts.is_empty(), "the notice is gone: {texts:?}");
+    }
+    #[test]
+    fn news_tab_renders_the_article_body_only_while_the_card_is_open() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let item = store.news.items[0].clone();
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(shows(&texts, "Arch news"), "{texts:?}");
+        assert!(shows(&texts, &item.title), "{texts:?}");
+        assert!(
+            !shows(&texts, "Initialize the keyring"),
+            "a closed card hides the article: {texts:?}"
+        );
+        assert!(
+            !shows(
+                &texts,
+                "pacman-key --init && pacman-key --populate archlinux"
+            ),
+            "the command block is part of the article: {texts:?}"
+        );
+        store.news_open.insert(item.link.clone());
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(
+            shows(&texts, "Initialize the keyring with pacman-key --init."),
+            "the list item renders: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "Add the Arch keys with the populate command below."),
+            "both list items render: {texts:?}"
+        );
+        assert!(
+            shows(
+                &texts,
+                "pacman-key --init && pacman-key --populate archlinux"
+            ),
+            "the code block renders: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "Open on archlinux.org"),
+            "the article links to archlinux.org: {texts:?}"
+        );
+    }
+    #[test]
+    fn news_card_header_stays_compact_and_centers_the_unread_dot() {
+        fn circles(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, f32)>) {
+            match shape {
+                egui::Shape::Circle(circle) => out.push((circle.center, circle.radius)),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        circles(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        let item = store.news.items[0].clone();
+        let today = i18n::today_utc();
+        let mut header = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(780.0, 600.0)),
+                ));
+                header = store.news_item_card(&mut child, &item, today).rect;
+            },
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut positions = Vec::new();
+        let mut dots = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+            text_positions(&clipped.shape, &mut positions);
+            circles(&clipped.shape, &mut dots);
+        }
+        assert!(shows(&texts, &item.title), "{texts:?}");
+        assert!(
+            header.height() <= 70.0,
+            "a one line title keeps the header at {:.1} px",
+            header.height()
+        );
+        assert!(
+            header.height() >= 60.0,
+            "the header keeps its minimum height: {:.1}",
+            header.height()
+        );
+        let title = positions
+            .iter()
+            .find(|(text, _)| text.contains(&item.title))
+            .map(|(_, rect)| *rect)
+            .expect("the title is drawn");
+        let top = title.top() - header.top();
+        assert!(
+            (top - 12.0).abs() <= 2.0,
+            "the title starts {top:.1} px below the header top, not 12"
+        );
+        let dot = dots
+            .iter()
+            .find(|(_, radius)| (*radius - 4.0).abs() < 0.1)
+            .map(|(center, _)| *center)
+            .expect("the unread dot is drawn");
+        let below = dot.y - title.top();
+        assert!(
+            (4.0..=16.0).contains(&below),
+            "the dot sits {below:.1} px below the title top, not on its first line"
+        );
+        let gap = title.left() - dot.x;
+        assert!(
+            (10.0..=16.0).contains(&gap),
+            "the dot stays {gap:.1} px left of the title"
+        );
+        let date = positions
+            .iter()
+            .find(|(text, _)| text.contains("2 days ago"))
+            .map(|(_, rect)| *rect)
+            .expect("the date row is drawn");
+        assert!(
+            date.bottom() <= header.bottom(),
+            "the date row stays inside the header"
+        );
+    }
+    #[test]
+    fn expanding_an_unread_news_card_marks_it_read() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let item = store.news.items[0].clone();
+        let (_, positions) = render_positions(&ctx, vec![], |ui| store.news_page(ui));
+        let target = text_center(&positions, &item.title);
+        for pressed in [true, false] {
+            render_positions(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(target),
+                    egui::Event::PointerButton {
+                        pos: target,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                |ui| store.news_page(ui),
+            );
+        }
+        assert!(store.news_open.contains(&item.link), "the card expanded");
+        assert!(!store.news_is_unread(&item), "expanding marks it read");
+        assert!(store.config.news_read.contains(&item.link));
+    }
+    #[test]
+    fn news_filter_hides_items_that_do_not_match_the_query() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let first = store.news.items[0].title.clone();
+        let second = store.news.items[1].title.clone();
+        let third = store.news.items[2].title.clone();
+        store.query = "leader election".into();
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(shows(&texts, &third), "{texts:?}");
+        assert!(!shows(&texts, &first), "{texts:?}");
+        assert!(!shows(&texts, &second), "{texts:?}");
+        store.query = "populate".into();
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(
+            shows(&texts, &first),
+            "the filter also reads the article body: {texts:?}"
+        );
+        assert!(!shows(&texts, &second), "{texts:?}");
+        store.query = "no such announcement".into();
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(shows(&texts, store.s().empty_filter_title), "{texts:?}");
+    }
+    #[test]
+    fn marking_all_news_read_clears_the_unread_count_everywhere() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(shows(&texts, "1 não lida"), "{texts:?}");
+        store.mark_all_news_read();
+        assert!(store.unread_news().is_empty());
+        let texts = render(&ctx, |ui| store.news_page(ui));
+        assert!(!shows(&texts, "não lida"), "the count is gone: {texts:?}");
+    }
+    #[test]
+    fn upgrade_confirmation_warns_about_unread_news() {
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.news = news::demo();
+        store.ask(Operation::Upgrade);
+        let mut frame = eframe::Frame::_new_kittest();
+        let render = |store: &mut Store, frame: &mut eframe::Frame| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| store.ui(ui, frame),
+            );
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+        let note = store.s().confirm_news_note;
+        let newest = store.news.items[0].title.clone();
+        render(&mut store, &mut frame);
+        let texts = render(&mut store, &mut frame);
+        assert!(shows(&texts, note), "{texts:?}");
+        assert!(shows(&texts, &newest), "{texts:?}");
+        store.mark_all_news_read();
+        let texts = render(&mut store, &mut frame);
+        assert!(
+            !shows(&texts, note),
+            "nothing unread, no warning: {texts:?}"
+        );
+        assert!(shows(&texts, store.s().confirm_upgrade_title), "{texts:?}");
+    }
+    #[test]
+    fn configuration_keeps_at_most_two_hundred_read_news_links() {
+        let mut store = demo();
+        let links: Vec<String> = (0..NEWS_READ_LIMIT + 60)
+            .map(|index| format!("https://archlinux.org/news/{index}/"))
+            .collect();
+        store.mark_news_read(links.clone());
+        assert_eq!(store.config.news_read.len(), NEWS_READ_LIMIT);
+        assert_eq!(store.config.news_read.first(), links.get(60));
+        assert_eq!(store.config.news_read.last(), links.last());
+        store.mark_news_read(links.clone());
+        assert_eq!(
+            store.config.news_read.len(),
+            NEWS_READ_LIMIT,
+            "links already read are not stored twice"
+        );
+    }
+    /// A text shape with the position it was painted at, for clicking it.
+    type LocatedText = (egui::Pos2, egui::Vec2, String);
+
+    fn collect_located_text(shape: &egui::Shape, out: &mut Vec<LocatedText>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push((text.pos, text.galley.size(), text.galley.job.text.clone()))
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_located_text(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One drawn frame of the maintenance page.
+    struct MaintenanceFrame {
+        texts: Vec<LocatedText>,
+        /// Rects of the section cards, from the card background shapes.
+        cards: Vec<egui::Rect>,
+    }
+
+    fn collect_card_rects(shape: &egui::Shape, fill: egui::Color32, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill == fill && rect.rect.width() > 500.0 => {
+                out.push(rect.rect);
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_card_rects(shape, fill, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws the maintenance page at `time`, so the disclosure animations can
+    /// run, and returns every text with its position plus the card rects.
+    fn maintenance_frame(
+        ctx: &egui::Context,
+        store: &mut Store,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> MaintenanceFrame {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 2600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| store.maintenance_page(ui),
+        );
+        output.textures_delta.clear();
+        let card = design::palette(ctx).card;
+        let mut texts = Vec::new();
+        let mut cards = Vec::new();
+        for clipped in &output.shapes {
+            collect_located_text(&clipped.shape, &mut texts);
+            collect_card_rects(&clipped.shape, card, &mut cards);
+        }
+        MaintenanceFrame { texts, cards }
+    }
+
+    fn located_texts(frame: &MaintenanceFrame) -> Vec<String> {
+        frame
+            .texts
+            .iter()
+            .map(|(_, _, text)| text.clone())
+            .collect()
+    }
+
+    /// Rect a text was painted at, for alignment checks.
+    fn text_rect(frame: &MaintenanceFrame, needle: &str) -> egui::Rect {
+        let (pos, size, _) = frame
+            .texts
+            .iter()
+            .find(|(_, _, text)| text.contains(needle))
+            .unwrap_or_else(|| panic!("missing text {needle}"));
+        egui::Rect::from_min_size(*pos, *size)
+    }
+
+    /// Draws the page after letting every open card finish its animation.
+    fn maintenance_texts(ctx: &egui::Context, store: &mut Store, time: &mut f64) -> Vec<String> {
+        let mut texts = Vec::new();
+        for _ in 0..8 {
+            *time += 0.06;
+            texts = located_texts(&maintenance_frame(ctx, store, *time, vec![]));
+        }
+        texts
+    }
+
+    /// Clicks the text `needle` on the maintenance page and waits for the
+    /// expand or collapse animation to finish.
+    fn click_maintenance(
+        ctx: &egui::Context,
+        store: &mut Store,
+        time: &mut f64,
+        needle: &str,
+    ) -> bool {
+        for _ in 0..8 {
+            *time += 0.06;
+            maintenance_frame(ctx, store, *time, vec![]);
+        }
+        let frame = maintenance_frame(ctx, store, *time, vec![]);
+        let Some((pos, size, _)) = frame
+            .texts
+            .iter()
+            .find(|(_, _, text)| text.contains(needle))
+            .cloned()
+        else {
+            return false;
+        };
+        let target = egui::pos2(pos.x + 10.0, pos.y + size.y * 0.5);
+        for events in [
+            vec![egui::Event::PointerMoved(target)],
+            vec![
+                egui::Event::PointerMoved(target),
+                egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            *time += 0.02;
+            maintenance_frame(ctx, store, *time, events);
+        }
+        for _ in 0..8 {
+            *time += 0.05;
+            maintenance_frame(ctx, store, *time, vec![]);
+        }
+        true
+    }
+
     #[test]
     fn maintenance_page_renders_every_section_and_filters_the_history() {
         let ctx = egui::Context::default();
@@ -4430,7 +6193,9 @@ mod tests {
         let mut store = demo();
         store.lang = Lang::PtBr;
         store.maintenance = Some(maintenance::demo());
-        let texts = render(&ctx, |ui| store.maintenance_page(ui));
+        store.maintenance_open = MAINTENANCE_SECTIONS.into_iter().collect();
+        let mut time = 0.0;
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
         for section in [
             "Manutenção",
             "Pacotes órfãos",
@@ -4438,17 +6203,16 @@ mod tests {
             "Arquivos .pacnew",
             "Histórico de transações",
             "Remover órfãos",
-            "Remover versões antigas",
-            "Remover pacotes não instalados",
-            "Limpar cache do AUR",
+            "Limpar",
         ] {
             assert!(shows(&texts, section), "missing {section}: {texts:?}");
         }
         assert!(shows(&texts, "javascriptcoregtk-4.1"), "{texts:?}");
         assert!(shows(&texts, "pacnew"), "pacnew files are tagged");
         assert!(shows(&texts, "mpv"), "the history is listed");
+        assert!(shows(&texts, "sudo pacdiff"), "the merge command is shown");
         store.query = "mpv".into();
-        let texts = render(&ctx, |ui| store.maintenance_page(ui));
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
         assert!(shows(&texts, "mpv"), "{texts:?}");
         assert!(
             !shows(&texts, "ffmpeg"),
@@ -4457,12 +6221,344 @@ mod tests {
         store.query.clear();
         store.maintenance = None;
         store.maintenance_loading = true;
-        let texts = render(&ctx, |ui| store.maintenance_page(ui));
-        assert!(!shows(&texts, "Pacotes órfãos"), "loading hides the cards");
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
+        assert!(
+            shows(&texts, "Verificando"),
+            "loading shows the four headers"
+        );
+        assert!(
+            !shows(&texts, "javascriptcoregtk-4.1"),
+            "loading hides the bodies"
+        );
         store.maintenance_loading = false;
         store.maintenance = Some(maintenance::demo());
-        let texts = render(&ctx, |ui| store.maintenance_page(ui));
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
         assert!(shows(&texts, "Arquivos .pacnew"), "{texts:?}");
+    }
+
+    #[test]
+    fn maintenance_sections_start_collapsed_and_toggle_with_the_header() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        let report = maintenance::demo();
+        let orphans_size = maintenance::format_bytes(maintenance::orphans_total(&report.orphans));
+        let cache_size = maintenance::format_bytes(cache_total(&report.cache));
+        store.maintenance = Some(report);
+        let mut time = 0.0;
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(
+            !shows(&texts, "javascriptcoregtk-4.1"),
+            "every section starts collapsed: {texts:?}"
+        );
+        assert!(!shows(&texts, "Remover órfãos"), "the footer stays closed");
+        assert!(
+            shows(&texts, &format!("3 pacotes · {orphans_size}")),
+            "orphans summarise count and size: {texts:?}"
+        );
+        assert!(shows(&texts, &cache_size), "the cache shows its size");
+        assert!(
+            shows(&texts, "2 arquivos"),
+            "the pacnew count is summarised"
+        );
+        assert!(
+            shows(&texts, "Última mudança:"),
+            "the history shows its newest change"
+        );
+        assert!(click_maintenance(
+            &ctx,
+            &mut store,
+            &mut time,
+            "Pacotes órfãos"
+        ));
+        assert!(store.maintenance_open.contains("orphans"));
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(shows(&texts, "javascriptcoregtk-4.1"), "{texts:?}");
+        assert!(shows(&texts, "Remover órfãos"), "{texts:?}");
+        assert!(shows(&texts, "Remover libera cerca de"), "{texts:?}");
+        assert!(click_maintenance(
+            &ctx,
+            &mut store,
+            &mut time,
+            "Pacotes órfãos"
+        ));
+        assert!(!store.maintenance_open.contains("orphans"));
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(!shows(&texts, "javascriptcoregtk-4.1"), "{texts:?}");
+    }
+
+    #[test]
+    fn toggling_a_maintenance_section_persists_it_in_the_configuration() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.maintenance = Some(maintenance::demo());
+        let mut time = 0.0;
+        assert!(
+            click_maintenance(&ctx, &mut store, &mut time, "Histórico de transações"),
+            "the history header is clickable"
+        );
+        assert!(
+            click_maintenance(&ctx, &mut store, &mut time, "Arquivos .pacnew"),
+            "the pacnew header is clickable"
+        );
+        assert_eq!(
+            store.config.maintenance_open,
+            vec!["history".to_owned(), "pacnew".to_owned()]
+        );
+        assert_eq!(store.maintenance_open.len(), 2);
+        assert!(click_maintenance(
+            &ctx,
+            &mut store,
+            &mut time,
+            "Arquivos .pacnew"
+        ));
+        assert_eq!(
+            store.config.maintenance_open,
+            vec!["history".to_owned()],
+            "collapsing removes the id again"
+        );
+    }
+
+    #[test]
+    fn maintenance_history_segment_filters_by_action() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.maintenance = Some(maintenance::demo());
+        store.maintenance_open.insert("history");
+        let mut time = 0.0;
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
+        assert!(shows(&texts, "mpv"), "{texts:?}");
+        assert!(shows(&texts, "python-pyelftools"), "{texts:?}");
+        assert!(
+            click_maintenance(&ctx, &mut store, &mut time, "Remoções"),
+            "the removal segment is clickable"
+        );
+        assert_eq!(store.history_filter, 3);
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(shows(&texts, "python-pyelftools"), "{texts:?}");
+        assert!(shows(&texts, "qt5-tools"), "{texts:?}");
+        assert!(
+            !shows(&texts, "mpv"),
+            "installs are filtered out: {texts:?}"
+        );
+        store.query = "nada".into();
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(
+            shows(&texts, "Nenhuma transação corresponde ao filtro."),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn empty_orphan_section_shows_none_and_never_expands() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        let mut report = maintenance::demo();
+        report.orphans.clear();
+        store.maintenance = Some(report);
+        let mut time = 0.0;
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(shows(&texts, "Nenhum"), "{texts:?}");
+        assert!(
+            click_maintenance(&ctx, &mut store, &mut time, "Pacotes órfãos"),
+            "the header is still drawn"
+        );
+        assert!(
+            store.maintenance_open.is_empty(),
+            "a section without content never toggles"
+        );
+        assert!(store.config.maintenance_open.is_empty());
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(!shows(&texts, "Remover órfãos"), "{texts:?}");
+    }
+
+    #[test]
+    fn maintenance_warnings_and_an_empty_cache_stay_usable() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        let mut report = maintenance::demo();
+        report.cache = maintenance::CacheStats::default();
+        report.warnings = vec!["Não foi possível ler /var/cache/pacman/pkg.".into()];
+        store.maintenance = Some(report);
+        let warnings_title = store.s().maint_warnings_title;
+        let cache_title = store.s().maint_cache_title;
+        let cache_empty = store.s().maint_cache_empty;
+        let mut time = 0.0;
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
+        assert!(shows(&texts, warnings_title), "{texts:?}");
+        assert!(shows(&texts, "Não foi possível ler"), "{texts:?}");
+        assert!(
+            shows(&texts, cache_empty),
+            "an empty cache says so: {texts:?}"
+        );
+        assert!(
+            click_maintenance(&ctx, &mut store, &mut time, cache_title),
+            "the cache header stays clickable"
+        );
+        assert!(
+            store.maintenance_open.contains("cache"),
+            "an empty cache still opens to show the disabled actions"
+        );
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
+        assert!(shows(&texts, "Remover versões antigas"), "{texts:?}");
+        assert!(shows(&texts, "Limpar"), "{texts:?}");
+    }
+
+    #[test]
+    fn maintenance_headers_are_compact_and_vertically_centered() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.maintenance = Some(maintenance::demo());
+        let frame = maintenance_frame(&ctx, &mut store, 0.0, vec![]);
+        assert_eq!(
+            frame.cards.len(),
+            4,
+            "one card per section: {:?}",
+            frame.cards
+        );
+        for card in &frame.cards {
+            assert!(
+                (56.0..=62.0).contains(&card.height()),
+                "a collapsed header measures {} instead of about 60",
+                card.height()
+            );
+        }
+        let sections = [
+            (
+                "Pacotes órfãos",
+                "Dependências que nenhum pacote instalado usa",
+            ),
+            (
+                "Cache de pacotes",
+                "Pacotes baixados guardados pelo pacman e pelo AUR",
+            ),
+            (
+                "Arquivos .pacnew",
+                "Configurações novas que precisam de revisão",
+            ),
+            (
+                "Histórico de transações",
+                "Instalações, atualizações e remoções recentes",
+            ),
+        ];
+        for ((title, subtitle), card) in sections.iter().zip(frame.cards.iter()) {
+            let title = text_rect(&frame, title);
+            let subtitle = text_rect(&frame, subtitle);
+            let block_center = (title.min.y + subtitle.max.y) * 0.5;
+            assert!(
+                (block_center - card.center().y).abs() <= 1.0,
+                "{title:?} is not centered in the {card:?} header"
+            );
+        }
+    }
+
+    #[test]
+    fn maintenance_rows_share_one_vertical_center() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.maintenance = Some(maintenance::demo());
+        let mut time = 0.0;
+        let settled = |store: &mut Store, time: &mut f64| {
+            let mut frame = maintenance_frame(&ctx, store, *time, vec![]);
+            for _ in 0..8 {
+                *time += 0.06;
+                frame = maintenance_frame(&ctx, store, *time, vec![]);
+            }
+            frame
+        };
+
+        store.maintenance_open.insert("history");
+        let frame = settled(&mut store, &mut time);
+        let time_center = text_rect(&frame, "10:22").center().y;
+        let name_center = text_rect(&frame, "mpv").center().y;
+        let details_center = text_rect(&frame, "0.40.0-3").center().y;
+        assert!(
+            (time_center - name_center).abs() <= 1.0,
+            "the name sits at {name_center} while the time sits at {time_center}"
+        );
+        assert!(
+            (details_center - name_center).abs() <= 1.0,
+            "the details sit at {details_center} while the name sits at {name_center}"
+        );
+
+        store.maintenance_open.clear();
+        store.maintenance_open.insert("cache");
+        let frame = settled(&mut store, &mut time);
+        let title = text_rect(&frame, "Remover versões antigas");
+        let description = text_rect(&frame, "Mantém as 3 versões");
+        let block_center = (title.min.y + description.max.y) * 0.5;
+        let pill_center = text_rect(&frame, "Limpar").center().y;
+        assert!(
+            (pill_center - block_center).abs() <= 1.0,
+            "the clean pill sits at {pill_center} while the text block sits at {block_center}"
+        );
+
+        store.maintenance_open.clear();
+        store.maintenance_open.insert("orphans");
+        let frame = settled(&mut store, &mut time);
+        let frees_center = text_rect(&frame, "Remover libera cerca de").center().y;
+        let remove_center = text_rect(&frame, "Remover órfãos").center().y;
+        assert!(
+            (frees_center - remove_center).abs() <= 1.0,
+            "the footer text sits at {frees_center} while the pill sits at {remove_center}"
+        );
+    }
+
+    #[test]
+    fn maintenance_loading_shows_four_checking_headers() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.maintenance = None;
+        store.maintenance_loading = true;
+        let texts = located_texts(&maintenance_frame(&ctx, &mut store, 0.0, vec![]));
+        let checking = texts
+            .iter()
+            .filter(|text| text.as_str() == store.s().maint_checking)
+            .count();
+        assert_eq!(checking, 4, "{texts:?}");
+        for title in [
+            "Pacotes órfãos",
+            "Cache de pacotes",
+            "Arquivos .pacnew",
+            "Histórico de transações",
+        ] {
+            assert!(shows(&texts, title), "missing {title}: {texts:?}");
+        }
+        assert!(!shows(&texts, "Remover órfãos"), "bodies stay hidden");
+    }
+
+    #[test]
+    fn maintenance_history_limit_reveals_more_rows() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.maintenance = Some(maintenance::demo());
+        store.maintenance_open.insert("history");
+        store.history_limit = 2;
+        let mut time = 0.0;
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
+        assert!(shows(&texts, "Mostrar mais"), "{texts:?}");
+        assert!(
+            click_maintenance(&ctx, &mut store, &mut time, "Mostrar mais"),
+            "the button is clickable"
+        );
+        assert_eq!(store.history_limit, 32);
     }
     #[test]
     fn maintenance_operations_follow_capabilities() {
@@ -4886,6 +6982,7 @@ mod tests {
             Tab::Categories,
             Tab::Installed,
             Tab::Updates,
+            Tab::News,
             Tab::Maintenance,
         ] {
             store.tab = tab;
@@ -4897,6 +6994,10 @@ mod tests {
             );
             if tab == Tab::Updates {
                 assert!(shows(&texts, "Notícias do Arch"), "{texts:?}");
+            }
+            if tab == Tab::News {
+                assert!(shows(&texts, "Notícias do Arch"), "{texts:?}");
+                assert!(shows(&texts, &store.news.items[0].title), "{texts:?}");
             }
             if tab == Tab::Maintenance {
                 assert!(shows(&texts, "Pacotes órfãos"), "{texts:?}");

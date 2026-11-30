@@ -1,5 +1,16 @@
 # Changelog
 
+## Não lançado
+
+- Nova aba Notícias com o texto completo dos avisos do Arch dentro do app: parágrafos, listas, trechos de código e links. Comandos aparecem em blocos com o botão Copiar, e títulos que pedem intervenção manual ganham uma etiqueta própria.
+- Notícias novas não lidas têm um ponto azul e uma contagem ao lado de Notícias na barra lateral. Abrir uma notícia a marca como lida, e a lista de lidas fica salva entre execuções.
+- O cartão alto de notícias na aba Atualizações deu lugar a um aviso compacto, mostrado só enquanto há notícias não lidas, com Ler e fechar. A confirmação de Atualizar tudo também lembra das notícias não lidas.
+- Manutenção reorganizada em seções recolhíveis, com ícone, resumo e estado no cabeçalho (ponto laranja quando algo pede atenção, marca verde quando está tudo certo). As seções abertas ficam salvas.
+- Cada limpeza do cache explica o que faz e, quando falta uma ferramenta, por que está indisponível. O histórico ganhou filtro por tipo, ícones por ação e Mostrar mais; os arquivos `.pacnew` ganharam o botão de copiar o caminho e o comando `sudo pacdiff` pode ser copiado.
+- Os cartões do Explorar e das Categorias mostram a descrição em até duas linhas, em vez de cortá-la cedo.
+- Foco visível pelo teclado em botões, seções e navegação, e animações de abrir e fechar mais suaves.
+- Opção `--demo-expand` para abrir seções na prévia, e `scripts/demo-shot.sh` passa a encontrar o binário no diretório de build configurado no Cargo.
+
 ## 0.3.1 · 2026-11-29
 
 - Refinamento visual em todas as telas novas: cartão de notícias do Arch com cabeçalho unificado, metadados da página do aplicativo em bloco único com colunas proporcionais, avisos do AUR consolidados com etiquetas de desatualizado e órfão, dependências opcionais em cartão próprio e lista recolhível de dependências longas.

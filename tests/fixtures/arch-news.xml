@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>Arch Linux: Recent news updates</title><link>https://archlinux.org/news/</link><description>The latest and greatest news from the Arch Linux distribution.</description><atom:link href="https://archlinux.org/feeds/news/" rel="self"/><language>en-us</language><lastBuildDate>Wed, 21 Oct 2026 19:29:36 +0000</lastBuildDate><item><title>Update to php ≥ 8.5.12 and/or php-legacy ≥ 8.3.36 to prevent remote code execution</title><link>https://archlinux.org/news/update-to-php-8512-andor-php-legacy-8336-to-prevent-remote-code-execution/</link><description>&lt;p&gt;PHP versions prior to 8.5.12 and 8.3.36 are affected by &lt;a href="https://www.cve.org/CVERecord?id=CVE-2026-109618"&gt;CVE-2026-109618&lt;/a&gt; and &lt;a href="https://www.cve.org/CVERecord?id=CVE-2026-109619"&gt;CVE-2026-109619&lt;/a&gt;, which allow for remote code execution.&lt;/p&gt;
+&lt;p&gt;For any system publicly exposing a PHP application with the help of a prior version of PHP, we urge users to upgrade those systems to the latest available version of PHP (php ≥ 8.5.12 and php-legacy ≥ 8.3.36) immediately.&lt;/p&gt;
+&lt;p&gt;Edit: For further details and instructions, please refer to the Arch Linux Security Advisories &lt;a href="https://security.archlinux.org/ASA-202610-1"&gt;ASA-202610-1&lt;/a&gt; and &lt;a href="https://security.archlinux.org/ASA-202610-2"&gt;ASA-202610-2&lt;/a&gt;.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">David Runge</dc:creator><pubDate>Wed, 21 Oct 2026 13:58:42 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-10-21:/news/update-to-php-8512-andor-php-legacy-8336-to-prevent-remote-code-execution/</guid></item><item><title>virtualbox-ext-vnc &gt;= 7.2.12-2 requires manual intervention</title><link>https://archlinux.org/news/virtualbox-ext-vnc-7212-2-requires-manual-intervention/</link><description>&lt;p&gt;Previously, we installed its contents in a way that made &lt;code&gt;pacman&lt;/code&gt; not
+aware of the files (using &lt;code&gt;VBoxManage extpack install ...&lt;/code&gt; from an
+install script). To mitigate issues during upgrade, you can use one of
+the following methods:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Uninstall &lt;code&gt;virtualbox-ext-vnc&lt;/code&gt; before upgrading the system, then
+installing it again.&lt;/li&gt;
+&lt;li&gt;Run &lt;code&gt;VBoxManage extpack uninstall 'VNC'&lt;/code&gt; as root before upgrading the
+system.&lt;/li&gt;
+&lt;li&gt;Instruct &lt;code&gt;pacman&lt;/code&gt; once to overwrite the existing files:&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;code&gt;pacman -Syu --overwrite '/usr/lib/virtualbox/ExtensionPacks/VNC/*'&lt;/code&gt;&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Christian Hesse</dc:creator><pubDate>Tue, 21 Jul 2026 13:01:46 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-07-21:/news/virtualbox-ext-vnc-7212-2-requires-manual-intervention/</guid></item><item><title>Breaking changes for all users of `varnish`, which is renamed to `vinyl-cache`</title><link>https://archlinux.org/news/breaking-changes-for-all-users-of-varnish-which-is-renamed-to-vinyl-cache/</link><description>&lt;p&gt;The Varnish project has &lt;a href="https://vinyl-cache.org/organization/on_vinyl_cache_and_varnish_cache.html#org-vinyl-varnish"&gt;renamed itself to Vinyl Cache&lt;/a&gt;.
+We followed this rename with a &lt;a href="https://gitlab.archlinux.org/archlinux/packaging/packages/vinyl-cache"&gt;new &lt;code&gt;vinyl-cache&lt;/code&gt; package&lt;/a&gt;.
+This upgrade results in &lt;a href="https://vinyl-cache.org/docs/9.0/whats-new/upgrading-9.0.html"&gt;breaking changes&lt;/a&gt; and users are advised to study these changes and how it affects them before following the replacement.
+All references to "&lt;code&gt;varnish&lt;/code&gt;" have been changed to "&lt;code&gt;vinyl&lt;/code&gt;" in all binaries and directories.&lt;/p&gt;
+&lt;p&gt;At minimum, users will have to:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;rename &lt;code&gt;/etc/varnish&lt;/code&gt; to &lt;code&gt;/etc/vinyl-cache&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;rename &lt;code&gt;/var/lib/varnish&lt;/code&gt; to &lt;code&gt;/var/lib/vinyl-cache&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;fix up ownership of files inside &lt;code&gt;/var/lib/varnish&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;user &lt;code&gt;varnish&lt;/code&gt; becomes &lt;code&gt;vinyl&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;group &lt;code&gt;varnish&lt;/code&gt; becomes &lt;code&gt;vinyl&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;user &lt;code&gt;varnishlog&lt;/code&gt; becomes &lt;code&gt;vinyllog&lt;/code&gt;&lt;/li&gt;
+&lt;li&gt;user &lt;code&gt;vcache&lt;/code&gt; remains the same&lt;/li&gt;
+&lt;li&gt;disable the old &lt;code&gt;varnish.service&lt;/code&gt; and &lt;code&gt;varnishncsa.service&lt;/code&gt; systemd units&lt;/li&gt;
+&lt;li&gt;enable the new &lt;code&gt;vinyl-cache.service&lt;/code&gt; and &lt;code&gt;vinylncsa.service&lt;/code&gt; systemd units&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Meanwhile, the &lt;code&gt;varnish&lt;/code&gt; package has been dropped from &lt;code&gt;[extra]&lt;/code&gt;.
+We're not currently planning to maintain a new &lt;code&gt;varnish&lt;/code&gt; package as it's a different upstream project.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Sven-Hendrik Haase</dc:creator><pubDate>Mon, 25 May 2026 04:58:52 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2026-05-25:/news/breaking-changes-for-all-users-of-varnish-which-is-renamed-to-vinyl-cache/</guid></item><item><title>NVIDIA 590 driver drops Pascal and lower support; main packages switch to Open Kernel Modules</title><link>https://archlinux.org/news/nvidia-590-driver-drops-pascal-support-main-packages-switch-to-open-kernel-modules/</link><description>&lt;p&gt;With the update to driver version 590, the NVIDIA driver no longer supports Pascal (GTX 10xx) GPUs or older. We will replace the &lt;code&gt;nvidia&lt;/code&gt; package with &lt;code&gt;nvidia-open&lt;/code&gt;, &lt;code&gt;nvidia-dkms&lt;/code&gt; with &lt;code&gt;nvidia-open-dkms&lt;/code&gt;, and &lt;code&gt;nvidia-lts&lt;/code&gt; with &lt;code&gt;nvidia-lts-open&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Impact:&lt;/strong&gt; Updating the NVIDIA packages on systems with Pascal, Maxwell, or older cards will fail to load the driver, which may result in a broken graphical environment.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Intervention required for Pascal/older users:&lt;/strong&gt; Users with GTX 10xx series and older cards must switch to the legacy proprietary branch to maintain support:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Uninstall the official &lt;code&gt;nvidia&lt;/code&gt;, &lt;code&gt;nvidia-lts&lt;/code&gt;, or &lt;code&gt;nvidia-dkms&lt;/code&gt; packages.&lt;/li&gt;
+&lt;li&gt;Install &lt;code&gt;nvidia-580xx-dkms&lt;/code&gt; from the AUR&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Users with Turing (20xx and GTX 1650 series) and newer GPUs will automatically transition to the open kernel modules on upgrade and require no manual intervention.&lt;/p&gt;</description><dc:creator xmlns:dc="http://purl.org/dc/elements/1.1/">Peter Jung</dc:creator><pubDate>Sat, 20 Dec 2025 18:53:42 +0000</pubDate><guid isPermaLink="false">tag:archlinux.org,2025-12-20:/news/nvidia-590-driver-drops-pascal-support-main-packages-switch-to-open-kernel-modules/</guid></item></channel></rss>

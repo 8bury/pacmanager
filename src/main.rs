@@ -10,7 +10,7 @@ fn main() -> eframe::Result {
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-confirm] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, categories ou maintenance."
+            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-expand IDS] [--demo-confirm] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, news, categories ou maintenance.\n  --demo-expand IDS Abre seções e notícias na prévia, separadas por vírgula: orphans, cache, pacnew, history, news1, news2."
         );
         return Ok(());
     }
@@ -85,6 +85,11 @@ fn main() -> eframe::Result {
         .position(|arg| arg == "--demo-search")
         .and_then(|index| args.get(index + 1))
         .cloned();
+    let demo_expand = args
+        .iter()
+        .position(|arg| arg == "--demo-expand")
+        .and_then(|index| args.get(index + 1))
+        .cloned();
     let demo_confirm = args.iter().any(|arg| arg == "--demo-confirm");
     let lang = args.iter().position(|arg| arg == "--lang").map(|index| {
         match args.get(index + 1).map(String::as_str) {
@@ -102,17 +107,25 @@ fn main() -> eframe::Result {
             "explore",
             "installed",
             "updates",
+            "news",
             "categories",
             "maintenance",
         ]
         .contains(&tab)
     }) {
-        eprintln!("--demo-tab espera explore, installed, updates, categories ou maintenance");
+        eprintln!("--demo-tab espera explore, installed, updates, news, categories ou maintenance");
         std::process::exit(2);
     }
-    if (demo_app.is_some() || demo_tab.is_some() || demo_search.is_some() || demo_confirm) && !demo
+    if (demo_app.is_some()
+        || demo_tab.is_some()
+        || demo_search.is_some()
+        || demo_expand.is_some()
+        || demo_confirm)
+        && !demo
     {
-        eprintln!("--demo-app, --demo-tab, --demo-search e --demo-confirm requerem --demo");
+        eprintln!(
+            "--demo-app, --demo-tab, --demo-search, --demo-expand e --demo-confirm requerem --demo"
+        );
         std::process::exit(2);
     }
     let icon = image::load_from_memory(include_bytes!("../assets/icons/pacmanager.png"))
@@ -153,6 +166,9 @@ fn main() -> eframe::Result {
             }
             if let Some(tab) = &demo_tab {
                 store.open_demo_tab(tab);
+            }
+            if let Some(list) = &demo_expand {
+                store.open_demo_expand(list);
             }
             if let Some(query) = &demo_search {
                 store.open_demo_search(query);

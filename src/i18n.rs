@@ -121,8 +121,6 @@ strings! {
     updates_error_body => "Confira o aviso acima e tente atualizar os repositórios.", "Check the notice above and try syncing the repositories.";
     arch_news_title => "Notícias do Arch", "Arch news";
     arch_news_new_badge => "NOVA", "NEW";
-    arch_news_read_more => "Ler mais", "Read more";
-    arch_news_dismiss => "Dispensar", "Dismiss";
     arch_news_show_all => "Ver todas", "Show all";
     arch_news_hide => "Ocultar", "Hide";
 
@@ -235,6 +233,61 @@ strings! {
     maint_pacnew_desc => "Arquivos de configuração novos que precisam de revisão manual.", "New configuration files that need a manual review.";
     maint_pacnew_empty => "Nenhum arquivo .pacnew encontrado.", "No pacnew files found.";
     maint_pacnew_hint => "Compare com o arquivo original e combine as mudanças manualmente.", "Compare with the original file and merge the changes by hand.";
+
+    // Generic actions and dates
+    copy => "Copiar", "Copy";
+    copied => "Copiado", "Copied";
+    date_today => "Hoje", "Today";
+    date_yesterday => "Ontem", "Yesterday";
+    date_days_ago => "há {n} dias", "{n} days ago";
+
+    // Navigation and News tab
+    nav_news => "Notícias", "News";
+    title_news => "Notícias do Arch", "Arch news";
+    subtitle_news => "Avisos oficiais do archlinux.org", "Official announcements from archlinux.org";
+    search_filter_news => "Filtrar notícias", "Filter news";
+    news_unread_one => "não lida", "unread item";
+    news_unread_many => "não lidas", "unread items";
+    news_mark_all_read => "Marcar todas como lidas", "Mark all as read";
+    news_mark_read => "Marcar como lida", "Mark as read";
+    news_read => "Ler", "Read";
+    news_open_site => "Abrir no archlinux.org", "Open on archlinux.org";
+    news_intervention_tag => "INTERVENÇÃO MANUAL", "MANUAL INTERVENTION";
+    news_new_tooltip => "Publicada depois da sua última atualização do sistema", "Published after your last system upgrade";
+    news_empty_title => "Nenhuma notícia", "No news";
+    news_empty_body => "Os avisos do Arch aparecem aqui assim que o feed for carregado.", "Arch announcements appear here once the feed loads.";
+    news_error_title => "Notícias indisponíveis", "News unavailable";
+    confirm_news_note => "Há notícias do Arch publicadas depois da sua última atualização que você ainda não leu. Algumas pedem passos manuais antes de atualizar.", "There is Arch news from after your last upgrade that you have not read. Some posts ask for manual steps before upgrading.";
+    confirm_news_read => "Ler notícias", "Read the news";
+
+    // Maintenance sections, history and cache
+    maint_orphans_subtitle => "Dependências que nenhum pacote instalado usa", "Dependencies no installed package needs";
+    maint_cache_subtitle => "Pacotes baixados guardados pelo pacman e pelo AUR", "Downloaded packages kept by pacman and the AUR helper";
+    maint_pacnew_subtitle => "Configurações novas que precisam de revisão", "New configuration files that need your review";
+    maint_history_subtitle => "Instalações, atualizações e remoções recentes", "Recent installs, upgrades and removals";
+    maint_none => "Nenhum", "None";
+    maint_history_none => "Nenhuma", "None yet";
+    maint_cache_empty => "Vazio", "Empty";
+    maint_checking => "Verificando", "Checking";
+    maint_history_last => "Última mudança: {date}", "Last change: {date}";
+    maint_orphans_frees => "Remover libera cerca de {size}.", "Removing them frees about {size}.";
+    maint_cache_old_desc => "Mantém as 3 versões mais recentes de cada pacote (paccache -r).", "Keeps the 3 most recent versions of each package (paccache -r).";
+    maint_cache_old_missing => "Instale o pacman-contrib para usar o paccache.", "Install pacman-contrib to use paccache.";
+    maint_cache_unused_desc => "Apaga do cache os pacotes que não estão instalados (pacman -Sc).", "Deletes cached packages that are not installed (pacman -Sc).";
+    maint_cache_aur_desc => "Apaga os arquivos de compilação guardados pelo yay ou pelo paru.", "Deletes build files kept by yay or paru.";
+    maint_cache_aur_missing => "Nenhum auxiliar do AUR instalado.", "No AUR helper is installed.";
+    maint_clean => "Limpar", "Clean";
+    maint_pacnew_copy_path => "Copiar caminho", "Copy path";
+    maint_history_all => "Todas", "All";
+    maint_filter_installed => "Instalações", "Installs";
+    maint_filter_upgraded => "Atualizações", "Upgrades";
+    maint_filter_removed => "Remoções", "Removals";
+    maint_history_more => "Mostrar mais", "Show more";
+    maint_history_no_match => "Nenhuma transação corresponde ao filtro.", "No transactions match the filter.";
+    maint_warnings_title => "Algumas verificações não terminaram", "Some checks did not finish";
+    maint_attention_one => "item precisa de atenção", "item needs attention";
+    maint_attention_many => "itens precisam de atenção", "items need attention";
+    maint_all_good => "Tudo em ordem", "Everything looks good";
 
     // Preferences
     pref_theme => "Tema", "Theme";
@@ -349,6 +402,110 @@ impl Lang {
         let label = if count == 1 { one } else { many };
         format!("{count} {label}")
     }
+
+    /// Data curta: `14 de jun.` e `14 de jun. de 2025`, ou `Jun 14` e
+    /// `Jun 14, 2025` com o ano pedido.
+    pub fn short_date(self, year: i64, month: u32, day: u32, with_year: bool) -> String {
+        let name = self.month_name(month);
+        match (self, with_year) {
+            (Lang::PtBr, true) => format!("{day} de {name} de {year}"),
+            (Lang::PtBr, false) => format!("{day} de {name}"),
+            (Lang::En, true) => format!("{name} {day}, {year}"),
+            (Lang::En, false) => format!("{name} {day}"),
+        }
+    }
+
+    /// Nome abreviado do mês, com ponto no português.
+    pub fn month_name(self, month: u32) -> &'static str {
+        let index = month.clamp(1, 12) as usize - 1;
+        match self {
+            Lang::PtBr => PT_MONTHS[index],
+            Lang::En => EN_MONTHS[index],
+        }
+    }
+
+    /// `Hoje`, `Ontem`, `há N dias` ou a data curta.
+    pub fn relative_day(self, date: (i64, u32, u32), today: (i64, u32, u32)) -> String {
+        let strings = self.strings();
+        let distance =
+            days_from_civil(today.0, today.1, today.2) - days_from_civil(date.0, date.1, date.2);
+        match distance {
+            0 => strings.date_today.to_owned(),
+            1 => strings.date_yesterday.to_owned(),
+            2..=6 => strings.date_days_ago.replace("{n}", &distance.to_string()),
+            _ => self.short_date(date.0, date.1, date.2, date.0 != today.0),
+        }
+    }
+}
+
+const PT_MONTHS: [&str; 12] = [
+    "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez.",
+];
+
+const EN_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const SECONDS_PER_DAY: i64 = 86_400;
+
+/// Dias desde 1970-01-01, pelo algoritmo de Howard Hinnant.
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let shifted_month = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Data (ano, mês, dia) a partir dos dias desde 1970-01-01.
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+/// Data de uma string `YYYY-MM-DD`.
+pub fn parse_iso_date(text: &str) -> Option<(i64, u32, u32)> {
+    let mut parts = text.trim().split('-');
+    let year = parts.next()?.parse::<i64>().ok()?;
+    let month = parts.next()?.parse::<u32>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some((year, month, day))
+}
+
+/// Data de hoje em UTC.
+pub fn today_utc() -> (i64, u32, u32) {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    civil_from_days(seconds.div_euclid(SECONDS_PER_DAY))
+}
+
+/// Data de um timestamp em segundos desde a época.
+pub fn date_of_timestamp(timestamp: i64) -> (i64, u32, u32) {
+    civil_from_days(timestamp.div_euclid(SECONDS_PER_DAY))
 }
 
 #[cfg(test)]
@@ -451,6 +608,99 @@ mod tests {
             Lang::PtBr.category_title("Unknown"),
             Lang::PtBr.strings().title_categories
         );
+    }
+
+    #[test]
+    fn short_dates_follow_each_language() {
+        assert_eq!(Lang::PtBr.short_date(2025, 6, 14, false), "14 de jun.");
+        assert_eq!(
+            Lang::PtBr.short_date(2025, 6, 14, true),
+            "14 de jun. de 2025"
+        );
+        assert_eq!(Lang::En.short_date(2025, 6, 14, false), "Jun 14");
+        assert_eq!(Lang::En.short_date(2025, 6, 14, true), "Jun 14, 2025");
+        assert_eq!(Lang::PtBr.short_date(2024, 1, 2, false), "2 de jan.");
+        assert_eq!(Lang::PtBr.short_date(2024, 12, 31, false), "31 de dez.");
+        assert_eq!(Lang::En.short_date(2024, 12, 31, false), "Dec 31");
+        for month in 1..=12 {
+            let pt = Lang::PtBr.short_date(2025, month, 1, false);
+            let en = Lang::En.short_date(2025, month, 1, false);
+            assert!(pt.starts_with('1') && en.ends_with(" 1"), "{pt} {en}");
+            assert!(pt.ends_with('.'), "{pt}");
+        }
+    }
+
+    #[test]
+    fn relative_days_switch_to_the_short_date_after_a_week() {
+        let today = (2025, 6, 14);
+        let cases = [
+            ((2025, 6, 14), "Hoje", "Today"),
+            ((2025, 6, 13), "Ontem", "Yesterday"),
+            ((2025, 6, 11), "há 3 dias", "3 days ago"),
+            ((2025, 6, 8), "há 6 dias", "6 days ago"),
+            ((2025, 6, 7), "7 de jun.", "Jun 7"),
+            ((2024, 12, 31), "31 de dez. de 2024", "Dec 31, 2024"),
+            ((2025, 7, 1), "1 de jul.", "Jul 1"),
+        ];
+        for (date, pt, en) in cases {
+            assert_eq!(Lang::PtBr.relative_day(date, today), pt);
+            assert_eq!(Lang::En.relative_day(date, today), en);
+        }
+    }
+
+    #[test]
+    fn civil_date_math_round_trips_including_leap_years() {
+        let dates = [
+            (1970, 1, 1),
+            (1970, 1, 2),
+            (1969, 12, 31),
+            (2000, 2, 29),
+            (2024, 2, 29),
+            (2025, 6, 14),
+            (2100, 3, 1),
+            (1900, 2, 28),
+        ];
+        for (year, month, day) in dates {
+            let days = days_from_civil(year, month, day);
+            assert_eq!(civil_from_days(days), (year, month, day));
+        }
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(
+            days_from_civil(2000, 3, 1) - days_from_civil(2000, 2, 1),
+            29
+        );
+        assert_eq!(
+            days_from_civil(2025, 3, 1) - days_from_civil(2025, 2, 1),
+            28
+        );
+        let mut previous = civil_from_days(0);
+        for day in 1..=400 {
+            let current = civil_from_days(day);
+            assert!(
+                days_from_civil(previous.0, previous.1, previous.2)
+                    < days_from_civil(current.0, current.1, current.2)
+            );
+            previous = current;
+        }
+    }
+
+    #[test]
+    fn iso_dates_and_timestamps_map_to_the_same_day() {
+        assert_eq!(parse_iso_date("2025-06-14"), Some((2025, 6, 14)));
+        assert_eq!(parse_iso_date(" 2024-02-29 "), Some((2024, 2, 29)));
+        assert_eq!(parse_iso_date("2025-13-01"), None);
+        assert_eq!(parse_iso_date("2025-06-32"), None);
+        assert_eq!(parse_iso_date("2025-06"), None);
+        assert_eq!(parse_iso_date("amanhã"), None);
+        let (year, month, day) = parse_iso_date("2025-06-14").unwrap();
+        let seconds = days_from_civil(year, month, day) * SECONDS_PER_DAY;
+        assert_eq!(date_of_timestamp(seconds), (year, month, day));
+        assert_eq!(
+            date_of_timestamp(seconds + SECONDS_PER_DAY - 1),
+            (year, month, day)
+        );
+        let today = today_utc();
+        assert!(today.0 >= 2024);
     }
 
     #[test]

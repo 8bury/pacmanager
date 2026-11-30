@@ -29,6 +29,12 @@ pub struct Config {
     pub terminal: Option<String>,
     #[serde(default)]
     pub aur_helper: Option<String>,
+    /// Links of the Arch news the user opened or dismissed, oldest first.
+    #[serde(default)]
+    pub news_read: Vec<String>,
+    /// Ids of the maintenance sections that are expanded.
+    #[serde(default)]
+    pub maintenance_open: Vec<String>,
 }
 
 fn config_root() -> Option<PathBuf> {
@@ -148,6 +154,8 @@ mod tests {
             language: LangPreference::PtBr,
             terminal: Some("kitty".into()),
             aur_helper: Some("yay".into()),
+            news_read: vec!["https://archlinux.org/news/one/".into()],
+            maintenance_open: vec!["cache".into(), "orphans".into()],
         }
     }
 
@@ -292,9 +300,44 @@ mod tests {
         let json = serde_json::to_string(&Config::default()).expect("config is serialized");
         assert_eq!(
             json,
-            "{\"theme\":\"System\",\"language\":\"System\",\"terminal\":null,\"aur_helper\":null}"
+            "{\"theme\":\"System\",\"language\":\"System\",\"terminal\":null,\"aur_helper\":null,\
+             \"news_read\":[],\"maintenance_open\":[]}"
         );
         let parsed: Config = serde_json::from_str(&json).expect("config is parsed");
         assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn old_config_without_the_new_lists_still_loads() {
+        let dir = TempDir::new();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            "{\"theme\":\"Dark\",\"language\":\"PtBr\",\"terminal\":\"kitty\",\"aur_helper\":\"yay\"}",
+        )
+        .expect("config is written");
+        let config = load_from(&path, None);
+        assert_eq!(config.theme, ThemeSetting::Dark);
+        assert!(config.news_read.is_empty());
+        assert!(config.maintenance_open.is_empty());
+
+        fs::write(&path, "{}").expect("config is written");
+        let config = load_from(&path, None);
+        assert!(config.news_read.is_empty());
+        assert!(config.maintenance_open.is_empty());
+    }
+
+    #[test]
+    fn news_and_maintenance_state_round_trip() {
+        let dir = TempDir::new();
+        let path = dir.join("config.json");
+        save_to(&path, &full_config()).expect("config is saved");
+        let config = load_from(&path, None);
+        assert_eq!(
+            config.news_read,
+            vec!["https://archlinux.org/news/one/".to_string()]
+        );
+        assert_eq!(config.maintenance_open, vec!["cache", "orphans"]);
+        assert_eq!(config, full_config());
     }
 }
