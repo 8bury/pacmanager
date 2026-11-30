@@ -22,10 +22,12 @@ Encontre aplicativos, consulte os pacotes instalados e acompanhe as atualizaçõ
 - Buscar pacotes oficiais e incluir resultados do AUR, que também entram na ordenação por relevância.
 - Ver aplicativos instalados, com a opção de mostrar bibliotecas e componentes do sistema.
 - Abrir a página de um aplicativo com tamanhos de download e instalação, licença, mantenedor, site oficial, dependências, dependências reversas, capturas de tela do AppStream e o botão Abrir nos aplicativos instalados.
-- Consultar atualizações com `checkupdates`, sem sudo, e ler as notícias do Arch na íntegra em uma aba própria, com os comandos prontos para copiar e um aviso das notícias não lidas antes de atualizar.
+- Consultar atualizações com `checkupdates`, sem sudo, e ler as notícias do Arch na íntegra em uma aba própria, com a lista de um lado e o texto do outro, os comandos prontos para copiar e um aviso das notícias não lidas antes de atualizar.
 - Avaliar pacotes do AUR com avisos de pacote desatualizado ou órfão, votos, popularidade, última atualização e links para a página no AUR e o PKGBUILD.
 - Instalar, remover e atualizar pacotes pelo terminal, com remoção limpa (`pacman -Rs`) e uma fila que reúne várias ações em uma única janela.
-- Cuidar da manutenção do sistema em uma aba própria, com seções recolhíveis que resumem cada verificação: pacotes órfãos, cache do pacman e do AUR, arquivos `.pacnew` e `.pacsave` e o histórico do `pacman.log`.
+- Cuidar da manutenção do sistema em uma aba própria, com seções recolhíveis que resumem cada verificação: pacotes órfãos, cache do pacman e do AUR, arquivos `.pacnew` e `.pacsave` e o histórico do `pacman.log`. Um cartão no topo soma o espaço recuperável e divide o total entre cache do pacman, cache do AUR e órfãos.
+- Navegar pela barra lateral, dividida em Descobrir e Sistema, e abrir os Ajustes no rodapé para trocar tema, idioma, terminal e auxiliar do AUR. Os Ajustes mostram o que está em uso nesta execução, inclusive quando `--theme` e `--lang` vêm da linha de comando.
+- Conferir o comando exato de cada operação antes de confirmar: as confirmações, os rodapés da Manutenção e a página do aplicativo mostram a linha que o terminal vai executar, com o botão de copiar.
 - Alternar entre os temas claro, escuro e do sistema e entre português e inglês. As preferências ficam salvas.
 - Experimentar a interface no modo de demonstração, sem alterar pacotes.
 
@@ -51,6 +53,18 @@ As capturas desta seção usam o modo de demonstração, com dados fictícios. O
 ![Interface em uma janela compacta](docs/design/pacmanager-compact.png)
 
 </details>
+
+## Atalhos
+
+| Atalho | Ação |
+| --- | --- |
+| `Ctrl+1` a `Ctrl+6` | Abre Explorar, Categorias, Instalados, Atualizações, Notícias e Manutenção |
+| `Ctrl+F` | Foca a busca da barra lateral, que filtra a página aberta |
+| `Ctrl+R` | Recarrega a página atual |
+| `Ctrl+,` | Abre os Ajustes |
+| `Esc` | Fecha os Ajustes ou volta da página de um aplicativo |
+
+As dicas nos botões e nos campos repetem o atalho correspondente, e a navegação por Tab mostra o foco em cada controle.
 
 ## Instalação
 
@@ -121,7 +135,7 @@ Use `--theme light`, `--theme dark` ou `--theme system` para escolher a aparênc
 
 ## Como as operações funcionam
 
-As consultas rodam em segundo plano. Instalações, remoções e atualizações abrem um terminal para você conferir o comando, autenticar e confirmar as mudanças. O PacManager não armazena senhas nem responde aos prompts automaticamente. As ações marcadas na fila rodam em sequência, em uma única janela de terminal.
+As consultas rodam em segundo plano. Instalações, remoções e atualizações abrem um terminal para você conferir o comando, autenticar e confirmar as mudanças. Antes de cada operação, a confirmação mostra o comando completo, com um botão para copiar. O PacManager não armazena senhas nem responde aos prompts automaticamente. As ações marcadas na fila rodam em sequência, em uma única janela de terminal.
 
 A lista de atualizações usa `checkupdates` quando ele está instalado, sem sudo e sem tocar nas bases locais; sem `pacman-contrib`, ela lê as bases locais com `pacman -Qu`. As notícias do Arch ficam na aba Notícias. Enquanto houver notícias publicadas depois da última atualização registrada no `/var/log/pacman.log` que você ainda não leu, a aba Atualizações e a confirmação de Atualizar tudo mostram um aviso.
 

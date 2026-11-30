@@ -10,7 +10,7 @@ fn main() -> eframe::Result {
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-expand IDS] [--demo-confirm] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, news, categories ou maintenance.\n  --demo-expand IDS Abre seções e notícias na prévia, separadas por vírgula: orphans, cache, pacnew, history, news1, news2."
+            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-expand IDS] [--demo-confirm] [--demo-settings] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, news, categories ou maintenance.\n  --demo-expand IDS Abre seções e notícias na prévia, separadas por vírgula: orphans, cache, pacnew, history, news1, news2.\n  --demo-settings Abre o popover de ajustes na prévia."
         );
         return Ok(());
     }
@@ -61,9 +61,9 @@ fn main() -> eframe::Result {
     let demo = args.iter().any(|arg| arg == "--demo");
     let theme = args.iter().position(|arg| arg == "--theme").map(|index| {
         match args.get(index + 1).map(String::as_str) {
-            Some("light") => eframe::egui::ThemePreference::Light,
-            Some("dark") => eframe::egui::ThemePreference::Dark,
-            Some("system") => eframe::egui::ThemePreference::System,
+            Some("light") => pacmanager::config::ThemeSetting::Light,
+            Some("dark") => pacmanager::config::ThemeSetting::Dark,
+            Some("system") => pacmanager::config::ThemeSetting::System,
             _ => {
                 eprintln!("--theme espera light, dark ou system");
                 std::process::exit(2);
@@ -91,6 +91,7 @@ fn main() -> eframe::Result {
         .and_then(|index| args.get(index + 1))
         .cloned();
     let demo_confirm = args.iter().any(|arg| arg == "--demo-confirm");
+    let demo_settings = args.iter().any(|arg| arg == "--demo-settings");
     let lang = args.iter().position(|arg| arg == "--lang").map(|index| {
         match args.get(index + 1).map(String::as_str) {
             Some("pt") => LangPreference::PtBr,
@@ -120,11 +121,12 @@ fn main() -> eframe::Result {
         || demo_tab.is_some()
         || demo_search.is_some()
         || demo_expand.is_some()
-        || demo_confirm)
+        || demo_confirm
+        || demo_settings)
         && !demo
     {
         eprintln!(
-            "--demo-app, --demo-tab, --demo-search, --demo-expand e --demo-confirm requerem --demo"
+            "--demo-app, --demo-tab, --demo-search, --demo-expand, --demo-confirm e --demo-settings requerem --demo"
         );
         std::process::exit(2);
     }
@@ -162,7 +164,7 @@ fn main() -> eframe::Result {
                 store.apply_language(lang, false);
             }
             if let Some(theme) = theme {
-                let _ = design::set_theme(&cc.egui_ctx, theme, false);
+                store.apply_theme(theme, false);
             }
             if let Some(tab) = &demo_tab {
                 store.open_demo_tab(tab);
@@ -178,6 +180,9 @@ fn main() -> eframe::Result {
             }
             if demo_confirm {
                 store.open_demo_confirmation();
+            }
+            if demo_settings {
+                store.open_demo_settings();
             }
             Ok(Box::new(store))
         }),

@@ -55,6 +55,10 @@ strings! {
     nav_updates => "Atualizações", "Updates";
     nav_maintenance => "Manutenção", "Maintenance";
     nav_preferences => "Preferências", "Preferences";
+    nav_settings => "Ajustes", "Settings";
+    nav_settings_tooltip => "Abrir os ajustes (Ctrl+,)", "Open settings (Ctrl+,)";
+    nav_section_discover => "Descobrir", "Discover";
+    nav_section_system => "Sistema", "System";
 
     // Search
     search_packages => "Buscar pacotes", "Search packages";
@@ -87,10 +91,13 @@ strings! {
     empty_search_no_aur_body => "Tente outro nome ou inclua o AUR nos filtros da busca.", "Try another name or include the AUR in the search filters.";
     empty_filter_title => "Nada encontrado", "Nothing found";
     empty_filter_body => "Nenhum pacote desta lista corresponde ao filtro.", "No package in this list matches the filter.";
+    load_error_title => "Não foi possível carregar", "Could not load";
     loading => "Carregando…", "Loading…";
 
     // Installed
     title_installed => "Instalados", "Installed";
+    installed_options => "Ver opções", "View options";
+    reload_tooltip => "Recarregar (Ctrl+R)", "Reload (Ctrl+R)";
     system_packages_toggle => "Pacotes do sistema", "System packages";
     system_packages_tooltip => "Mostrar também bibliotecas e componentes do sistema", "Also show libraries and system components";
     reload => "Recarregar", "Reload";
@@ -110,12 +117,15 @@ strings! {
     title_updates => "Atualizações", "Updates";
     update_all => "Atualizar tudo", "Update all";
     check_updates => "Verificar atualizações", "Check for updates";
-    check_updates_tooltip => "Consultar as versões novas dos pacotes instalados", "Check for new versions of installed packages";
+    check_updates_tooltip => "Verificar atualizações (Ctrl+R)", "Check for updates (Ctrl+R)";
     sync_repos => "Atualizar repositórios", "Sync repositories";
     sync_repos_tooltip => "Sincronizar os índices e consultar as atualizações disponíveis", "Sync the indexes and check for available updates";
     up_to_date => "Tudo em dia", "Up to date";
     one_update_available => "1 atualização disponível", "1 update available";
     updates_available_suffix => "atualizações disponíveis", "updates available";
+    official_repositories => "Repositórios oficiais", "Official repositories";
+    updates_run_prefix => "As atualizações rodam", "Updates run";
+    updates_run_suffix => "no seu terminal.", "in your terminal.";
     empty_updates_body => "Seus pacotes estão nas versões mais recentes. Atualize os repositórios para verificar de novo.", "Your packages are on the latest versions. Sync the repositories to check again.";
     updates_error_title => "Não foi possível verificar", "Could not check";
     updates_error_body => "Confira o aviso acima e tente atualizar os repositórios.", "Check the notice above and try syncing the repositories.";
@@ -146,7 +156,13 @@ strings! {
     meta_updated => "ATUALIZADO EM", "UPDATED ON";
     meta_homepage => "SITE", "HOMEPAGE";
     link_homepage => "Site oficial", "Homepage";
+    label_package => "Pacote", "Package";
     label_maintainer => "Mantenedor", "Maintainer";
+    label_depends_on => "Depende de", "Depends on";
+    label_install_command => "Comando de instalação", "Install command";
+    action_copy_command => "Copiar comando de instalação", "Copy install command";
+    more_actions => "Mais ações: remover, fila e site", "More actions: remove, queue and homepage";
+    source_community => "Comunidade", "Community";
     label_updated => "Atualizado em", "Updated on";
     not_installed => "Não instalado", "Not installed";
     not_found => "Não encontrado", "Not found";
@@ -160,7 +176,17 @@ strings! {
     aur_view_pkgbuild => "Ver PKGBUILD", "View PKGBUILD";
     aur_votes => "Votos", "Votes";
     aur_popularity => "Popularidade", "Popularity";
+    // Faixa de informações e coluna lateral da página do pacote
+    stat_version => "Versão", "Version";
+    stat_size => "Tamanho", "Size";
+    stat_download => "para baixar", "download";
+    stat_repository => "Repositório", "Repository";
+    stat_license => "Licença", "License";
+    stat_updated => "Atualizado", "Updated";
+    stat_installed => "instalado", "installed";
+    stat_license_more => "+{n} mais", "+{n} more";
     section_description => "Descrição", "Description";
+    section_information => "Informação", "Information";
     section_screenshots => "Capturas de tela", "Screenshots";
     section_dependencies => "Dependências", "Dependencies";
     section_optional_deps => "Dependências opcionais", "Optional dependencies";
@@ -220,7 +246,6 @@ strings! {
     maint_cache_desc => "Versões antigas baixadas pelo pacman e pelo yay que podem ser removidas.", "Older versions downloaded by pacman and yay that can be removed.";
     maint_cache_pacman => "pacman", "pacman";
     maint_cache_aur => "AUR", "AUR";
-    maint_cache_total => "Total", "Total";
     maint_cache_clean_old => "Remover versões antigas", "Remove old versions";
     maint_cache_clean_unused => "Remover pacotes não instalados", "Remove uninstalled packages";
     maint_cache_clean_aur => "Limpar cache do AUR", "Clean the AUR cache";
@@ -248,6 +273,8 @@ strings! {
     search_filter_news => "Filtrar notícias", "Filter news";
     news_unread_one => "não lida", "unread item";
     news_unread_many => "não lidas", "unread items";
+    news_all_read => "Todas lidas", "All read";
+    news_reload_tooltip => "Recarregar (Ctrl R)", "Reload (Ctrl R)";
     news_mark_all_read => "Marcar todas como lidas", "Mark all as read";
     news_mark_read => "Marcar como lida", "Mark as read";
     news_read => "Ler", "Read";
@@ -257,7 +284,7 @@ strings! {
     news_empty_title => "Nenhuma notícia", "No news";
     news_empty_body => "Os avisos do Arch aparecem aqui assim que o feed for carregado.", "Arch announcements appear here once the feed loads.";
     news_error_title => "Notícias indisponíveis", "News unavailable";
-    confirm_news_note => "Há notícias do Arch publicadas depois da sua última atualização que você ainda não leu. Algumas pedem passos manuais antes de atualizar.", "There is Arch news from after your last upgrade that you have not read. Some posts ask for manual steps before upgrading.";
+    confirm_news_headline => "Notícias do Arch não lidas", "Unread Arch news";
     confirm_news_read => "Ler notícias", "Read the news";
 
     // Maintenance sections, history and cache
@@ -283,6 +310,13 @@ strings! {
     maint_filter_upgraded => "Atualizações", "Upgrades";
     maint_filter_removed => "Remoções", "Removals";
     maint_history_more => "Mostrar mais", "Show more";
+    maint_reclaim_title => "Espaço recuperável", "Reclaimable space";
+    maint_reclaim_summary => "em cache e órfãos", "in cache and orphans";
+    maint_reclaim_clean => "Nada para limpar", "Nothing to clean up";
+    maint_reclaim_pacman => "cache do pacman", "pacman cache";
+    maint_reclaim_aur => "cache do AUR", "AUR cache";
+    maint_reclaim_orphans => "Órfãos", "Orphans";
+    maint_orphans_remove_count => "Remover {count}…", "Remove {count}…";
     maint_history_no_match => "Nenhuma transação corresponde ao filtro.", "No transactions match the filter.";
     maint_warnings_title => "Algumas verificações não terminaram", "Some checks did not finish";
     maint_attention_one => "item precisa de atenção", "item needs attention";
@@ -290,6 +324,7 @@ strings! {
     maint_all_good => "Tudo em ordem", "Everything looks good";
 
     // Preferences
+    pref_appearance => "Aparência", "Appearance";
     pref_theme => "Tema", "Theme";
     theme_light => "Claro", "Light";
     theme_dark => "Escuro", "Dark";
@@ -298,6 +333,9 @@ strings! {
     lang_system => "Igual ao sistema", "Same as system";
     lang_pt => "Português (Brasil)", "Portuguese (Brazil)";
     lang_en => "Inglês", "English";
+    lang_pt_short => "Português", "Português";
+    lang_en_short => "English", "English";
+    theme_auto => "Auto", "Auto";
     pref_terminal => "Terminal", "Terminal";
     pref_aur_helper => "Auxiliar do AUR", "AUR helper";
     pref_auto => "Automático", "Automatic";
@@ -424,6 +462,24 @@ impl Lang {
         }
     }
 
+    /// Data por extenso: `28 de novembro de 2026` e `November 28, 2026`.
+    pub fn long_date(self, year: i64, month: u32, day: u32) -> String {
+        let name = self.long_month_name(month);
+        match self {
+            Lang::PtBr => format!("{day} de {name} de {year}"),
+            Lang::En => format!("{name} {day}, {year}"),
+        }
+    }
+
+    /// Nome completo do mês, sem abreviação.
+    pub fn long_month_name(self, month: u32) -> &'static str {
+        let index = month.clamp(1, 12) as usize - 1;
+        match self {
+            Lang::PtBr => PT_LONG_MONTHS[index],
+            Lang::En => EN_LONG_MONTHS[index],
+        }
+    }
+
     /// `Hoje`, `Ontem`, `há N dias` ou a data curta.
     pub fn relative_day(self, date: (i64, u32, u32), today: (i64, u32, u32)) -> String {
         let strings = self.strings();
@@ -444,6 +500,36 @@ const PT_MONTHS: [&str; 12] = [
 
 const EN_MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+const PT_LONG_MONTHS: [&str; 12] = [
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+];
+
+const EN_LONG_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -515,9 +601,11 @@ mod tests {
     /// Keys whose Brazilian Portuguese and English values are equal on purpose.
     const SHARED: &[&str] = &[
         "aur_label",
+        "lang_en_short",
+        "lang_pt_short",
+        "theme_auto",
         "maint_cache_pacman",
         "maint_cache_aur",
-        "maint_cache_total",
         "pref_terminal",
         "cat_network",
     ];
@@ -627,6 +715,23 @@ mod tests {
             let en = Lang::En.short_date(2025, month, 1, false);
             assert!(pt.starts_with('1') && en.ends_with(" 1"), "{pt} {en}");
             assert!(pt.ends_with('.'), "{pt}");
+        }
+    }
+
+    #[test]
+    fn long_dates_spell_the_month_out() {
+        assert_eq!(Lang::En.long_date(2026, 11, 28), "November 28, 2026");
+        assert_eq!(Lang::PtBr.long_date(2026, 11, 28), "28 de novembro de 2026");
+        assert_eq!(Lang::En.long_date(2026, 3, 1), "March 1, 2026");
+        assert_eq!(Lang::PtBr.long_date(2026, 3, 1), "1 de março de 2026");
+        for month in 1..=12 {
+            let name = Lang::En.long_month_name(month);
+            assert!(name.len() > 2, "month {month} is spelled out: {name}");
+            assert!(
+                name.chars().next().is_some_and(char::is_uppercase),
+                "{name}"
+            );
+            assert!(!Lang::PtBr.long_month_name(month).contains('.'));
         }
     }
 

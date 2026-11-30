@@ -9,15 +9,24 @@
 - Clique no aplicativo para abrir a página dele. Use Voltar para retornar à lista.
 - Na página, instale, remova ou atualize o aplicativo, abra os instalados com o botão Abrir e consulte os detalhes carregados sob demanda.
 - Abra Atualizações para consultar versões novas e atualizar o sistema completo.
-- Abra Notícias para ler os avisos do Arch na íntegra, com os comandos prontos para copiar.
-- Abra Manutenção para revisar pacotes órfãos, o cache de pacotes, arquivos `.pacnew` e o histórico de transações, cada um em uma seção que abre e fecha.
-- Use Preferências, no rodapé da barra lateral, para escolher tema, idioma, terminal e auxiliar do AUR.
+- Abra Notícias para ler os avisos do Arch na íntegra: a lista fica de um lado e o texto, do outro. Em janelas estreitas a leitura ocupa a página inteira e Esc volta para a lista.
+- Abra Manutenção para revisar pacotes órfãos, o cache de pacotes, arquivos `.pacnew` e o histórico de transações, cada um em uma seção que abre e fecha. O cartão Espaço recuperável, no topo, soma o que dá para liberar e mostra a divisão entre cache do pacman, cache do AUR e órfãos.
+- A barra lateral divide as páginas em Descobrir (Explorar e Categorias) e Sistema (Instalados, Atualizações, Notícias e Manutenção), com as contagens de atualizações e de notícias novas. Use Ajustes, no rodapé, para escolher tema, idioma, terminal e auxiliar do AUR; o popover mostra o que está valendo nesta execução, inclusive quando `--theme` ou `--lang` vêm da linha de comando, e só grava o que você escolher ali.
+Os atalhos estão na tabela abaixo. As dicas nos botões e nos campos repetem a tecla correspondente, e a navegação por Tab mostra o foco em cada controle.
+
+| Atalho | Ação |
+| --- | --- |
+| `Ctrl+F` | Foca a busca da barra lateral |
+| `Ctrl+1` a `Ctrl+6` | Explorar, Categorias, Instalados, Atualizações, Notícias e Manutenção, na ordem da barra lateral |
+| `Ctrl+R` | Recarrega a página atual |
+| `Ctrl+,` | Abre os Ajustes |
+| `Esc` | Fecha os Ajustes ou volta da página de um aplicativo |
 
 A busca mostra todos os resultados correspondentes, incluindo ferramentas de terminal. O filtro de componentes do sistema se aplica à lista de instalados. Pacotes instalados fora dos repositórios configurados aparecem como Origem externa; essa indicação não confirma que vieram do AUR.
 
 Pacotes com o mesmo nome em várias origens aparecem em uma única linha. Clique nela ou na seta para expandir as opções de repositório, incluindo o AUR quando habilitado. A seta gira para baixo e as opções aparecem com uma animação. Cada opção mostra sua origem e versão, com ações para aquele pacote. Clique novamente na linha principal ou na seta para recolher as opções. A contagem da lista considera cada nome uma vez. Ao passar o mouse, toda a linha fica destacada, incluindo a área da ação.
 
-Consultas são executadas em segundo plano. As operações abrem um terminal para autenticação, confirmação das alterações e revisão dos arquivos do AUR. Leia o resumo do gerenciador de pacotes antes de confirmar. O PacManager não armazena senhas nem aprova prompts automaticamente. Nas operações com o `yay` ou o `paru`, a senha do sudo é pedida no início e mantida válida durante a compilação dos pacotes do AUR (`--sudoloop`), para que a instalação não pare esperando a senha de novo.
+Consultas são executadas em segundo plano. As operações abrem um terminal para autenticação, confirmação das alterações e revisão dos arquivos do AUR, e cada confirmação mostra o comando completo que será executado, com um botão para copiar. Leia o resumo do gerenciador de pacotes antes de confirmar. O PacManager não armazena senhas nem aprova prompts automaticamente. Nas operações com o `yay` ou o `paru`, a senha do sudo é pedida no início e mantida válida durante a compilação dos pacotes do AUR (`--sudoloop`), para que a instalação não pare esperando a senha de novo.
 
 O catálogo usa [AppStream do Arch](https://archlinux.org/packages/extra/any/archlinux-appstream-data/) para identificar aplicativos, nomes, descrições e categorias. A seção de sugestões na página de um aplicativo mostra outros aplicativos que compartilham suas categorias. A popularidade vem da [API pública do pkgstats](https://pkgstats.archlinux.de/api/doc), baseada nos relatos voluntários recebidos pelo serviço. O PacManager consulta essas estatísticas sem enviar seus pacotes instalados.
 
@@ -27,11 +36,11 @@ A busca ordena os resultados por relevância. O nome exato do pacote aparece pri
 
 ## Atualizações e notícias do Arch
 
-A lista de atualizações oficiais é consultada com `checkupdates` quando ele está instalado. A ferramenta vem do pacote `pacman-contrib` e usa um diretório temporário próprio, então a lista pode ser consultada sem sudo e sem sincronizar as bases locais do pacman. Quando o comando não está disponível, a consulta recorre a `pacman -Qu` sobre as bases locais. As atualizações do AUR vêm de `yay -Qua` ou `paru -Qua`, conforme o auxiliar escolhido nas Preferências.
+A lista de atualizações oficiais é consultada com `checkupdates` quando ele está instalado. A ferramenta vem do pacote `pacman-contrib` e usa um diretório temporário próprio, então a lista pode ser consultada sem sudo e sem sincronizar as bases locais do pacman. Quando o comando não está disponível, a consulta recorre a `pacman -Qu` sobre as bases locais. As atualizações do AUR vêm de `yay -Qua` ou `paru -Qua`, conforme o auxiliar escolhido nos Ajustes.
 
 Atualizar repositórios abre um terminal e executa `sudo pacman -Sy`, forçando a sincronização das bases locais; após o sucesso, a lista é recarregada automaticamente. Atualizar tudo executa a atualização completa do sistema e, quando há um auxiliar do AUR instalado, completa com as atualizações da comunidade.
 
-A aba Notícias mostra até 10 itens do [feed oficial](https://archlinux.org/feeds/news/), do mais recente ao mais antigo. Cada notícia é uma seção que abre com um clique, ou com Enter e Espaço pelo teclado, e mostra o texto completo publicado no feed: parágrafos, listas, trechos de código e links. Um parágrafo que contém só um comando vira um bloco com o botão Copiar. Abrir no archlinux.org leva à página original no navegador. A busca da barra lateral filtra as notícias pelo título e pelo texto.
+A aba Notícias mostra até 10 itens do [feed oficial](https://archlinux.org/feeds/news/), do mais recente ao mais antigo. A página se divide entre a lista e a leitura: clique em um item, ou use Enter e Espaço pelo teclado, para abrir ao lado o texto completo publicado no feed, com parágrafos, listas, trechos de código e links. Em janelas estreitas a leitura ocupa a página inteira. Um parágrafo que contém só um comando vira um bloco com o botão Copiar. Abrir no archlinux.org leva à página original no navegador. A busca da barra lateral filtra as notícias pelo título e pelo texto.
 
 Um item recebe o selo NOVA quando foi publicado depois da última linha `starting full system upgrade` do `/var/log/pacman.log`. Sem essa linha, a referência é a última entrada `upgraded`. Quando o log não pode ser lido, os itens dos últimos 30 dias contam como novos. Títulos que pedem intervenção manual ganham a etiqueta INTERVENÇÃO MANUAL. Itens novos ainda não lidos têm um ponto azul, e a contagem aparece ao lado de Notícias na barra lateral. Abrir um item o marca como lido; Marcar todas como lidas faz o mesmo com todos. A lista de lidas fica em `config.json`, então não volta a aparecer na próxima execução.
 
@@ -71,7 +80,7 @@ Atualizações individuais dos repositórios usam `pacman -S --needed repositór
 
 ## Manutenção
 
-A aba reúne quatro verificações, carregadas em paralelo. Cada uma é uma seção recolhível: o cabeçalho resume o resultado (quantos pacotes órfãos e quanto ocupam, o tamanho do cache, quantos arquivos `.pacnew` e a data da última mudança) e mostra um ponto laranja quando algo pede atenção ou uma marca verde quando não há nada a fazer. Clique no cabeçalho, ou use Tab e Enter, para abrir ou fechar a seção. As seções abertas ficam salvas em `config.json`; na primeira vez, todas começam fechadas.
+A aba reúne quatro verificações, carregadas em paralelo. Cada uma é uma seção recolhível: o cabeçalho resume o resultado (quantos pacotes órfãos e quanto ocupam, o tamanho do cache, quantos arquivos `.pacnew` e a data da última mudança) e mostra um ponto laranja quando algo pede atenção ou uma marca verde quando não há nada a fazer. Clique no cabeçalho, ou use Tab e Enter, para abrir ou fechar a seção. As seções abertas ficam salvas em `config.json`; na primeira vez, todas começam fechadas. Acima das seções, o cartão Espaço recuperável soma cache do pacman, cache do AUR e órfãos, com uma barra proporcional ao que cada um representa; quando não há nada para liberar, ele mostra a marca verde.
 
 - Pacotes órfãos: dependências que nenhum pacote instalado usa, listadas a partir de `pacman -Qdtq`. Remover órfãos executa `sudo pacman -Rns` com os nomes encontrados.
 - Cache de pacotes: uso de `/var/cache/pacman/pkg` e dos clones do AUR em `~/.cache/yay` e `~/.cache/paru/clone`. Remover versões antigas executa `sudo paccache -r`, que mantém as três versões mais recentes de cada pacote e exige `pacman-contrib`. Remover pacotes não instalados executa `sudo pacman -Sc`. Limpar cache do AUR executa `-Sc` no auxiliar escolhido.
@@ -82,14 +91,16 @@ Cada limpeza do cache explica o que faz antes do botão Limpar. Quando falta uma
 
 As limpezas abrem o terminal e pedem confirmação, como as demais operações. Nenhum comando é executado sem que você veja a lista de pacotes afetados.
 
-## Preferências e idioma
+## Ajustes e idioma
 
-O menu Preferências, no rodapé da barra lateral, reúne:
+O menu Ajustes, no rodapé da barra lateral, reúne:
 
-- Tema: claro, escuro ou do sistema.
-- Idioma: automático, português ou inglês.
-- Terminal: automático ou um dos terminais encontrados no sistema.
+- Aparência: claro, escuro ou automático, seguindo o tema do sistema.
+- Idioma: inglês ou português.
 - Auxiliar do AUR: automático, `yay` ou `paru`, conforme o que estiver instalado.
+- Terminal: automático ou um dos terminais encontrados no sistema.
+
+O popover destaca o que está valendo nesta execução, inclusive quando `--theme` ou `--lang` vieram da linha de comando, e a escolha feita ali é a única que fica salva.
 
 As escolhas ficam em `$XDG_CONFIG_HOME/pacmanager/config.json`, ou `~/.config/pacmanager/config.json`, gravadas de forma atômica. O mesmo arquivo guarda as notícias já lidas (até 200 links) e as seções da Manutenção que você deixou abertas. O idioma automático segue `LC_ALL`, `LC_MESSAGES` e `LANG`, nessa ordem, usando português quando a locale começa por `pt` e inglês nos demais casos. As opções `--lang pt`, `--lang en` e `--lang system` e as opções `--theme` valem apenas para a execução atual, sem alterar o arquivo de configuração.
 
@@ -117,6 +128,8 @@ target/debug/pacmanager --check
 ```
 
 O backend e os modelos ficam em `src/backend.rs` e `src/model.rs`. A interface fica em `src/app.rs`. As preferências, os textos e a aba Manutenção ficam em `src/config.rs`, `src/i18n.rs` e `src/maintenance.rs`; as notícias do Arch ficam em `src/news.rs` e a ordenação da busca em `src/search.rs`. Os testes usam dados controlados e não instalam, removem ou atualizam pacotes reais.
+
+A prévia usa `--demo` e aceita `--demo-tab ABA`, `--demo-app NOME`, `--demo-search TEXTO`, `--demo-expand IDS`, `--demo-confirm` e `--demo-settings`, que abre o popover de Ajustes para conferir o layout. Todos exigem `--demo` e nenhum deles consulta ou altera pacotes.
 
 `--check` consulta o sistema real sem executar transações, informando `pacman`, `yay`, `paru`, `checkupdates`, `paccache`, o terminal escolhido, os terminais encontrados e o catálogo. A busca no AUR tem limite de 20 segundos, as consultas a processos têm limite de 30 segundos e o feed de notícias tem limite de 15 segundos. Se a comunidade estiver indisponível, a interface mantém os resultados dos repositórios configurados e exibe o erro.
 

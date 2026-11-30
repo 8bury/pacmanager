@@ -1,5 +1,5 @@
 use crate::design;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, Rect, RichText};
 use pacmanager::{
     backend, catalog, config,
     i18n::{self, Lang, LangPreference},
@@ -19,22 +19,61 @@ use std::{
 /// How many screenshots the package page keeps in memory at once.
 const SCREENSHOT_LIMIT: usize = 4;
 /// Maximum width of the sidebar preferences menu.
-const MENU_WIDTH: f32 = 228.0;
 /// Maximum height of the sidebar preferences menu before it scrolls.
-const MENU_HEIGHT: f32 = 380.0;
 /// Stable ids of the Maintenance sections, in page order. They are stored in
 /// the configuration to remember which sections the user keeps open.
 const MAINTENANCE_SECTIONS: [&str; 4] = ["orphans", "cache", "pacnew", "history"];
+/// Altura do cabeçalho de uma seção da manutenção, como no protótipo.
+const MAINTENANCE_HEADER_HEIGHT: f32 = 56.0;
+/// Altura das linhas abertas de uma seção.
+const MAINTENANCE_ROW_HEIGHT: f32 = 44.0;
+/// Recuo das linhas abertas e dos separadores dentro de uma seção.
+const MAINTENANCE_ROW_INDENT: f32 = 54.0;
+/// Espaço entre duas seções da manutenção.
+const MAINTENANCE_GROUP_GAP: f32 = 12.0;
 /// How many read news links the configuration remembers.
 const NEWS_READ_LIMIT: usize = 200;
-/// Width the article text of a news card is allowed to reach, in points.
-const NEWS_READING_WIDTH: f32 = 680.0;
-/// Coluna do ponto de não lida: 10 px do ponto e 8 px de respiro.
-const NEWS_DOT_COLUMN: f32 = 18.0;
-/// Altura da linha de data e etiquetas de um cartão de notícia.
-const NEWS_META_HEIGHT: f32 = 20.0;
-/// Corpo do título de uma notícia nos cartões da lista.
-const NEWS_TITLE_SIZE: f32 = 14.5;
+/// Largura da coluna da lista na página de Notícias.
+const NEWS_LIST_WIDTH: f32 = 300.0;
+/// Largura máxima do texto de um artigo de notícia, em pontos.
+const NEWS_READING_WIDTH: f32 = 620.0;
+/// Abaixo desta largura a página de Notícias mostra a lista ou o artigo, um
+/// por vez, porque as duas colunas não cabem lado a lado.
+const NEWS_SPLIT_WIDTH: f32 = 700.0;
+/// Altura de linha do corpo de um artigo.
+const NEWS_BODY_LINE: f32 = 20.0;
+/// Altura de linha do título de um artigo.
+const NEWS_TITLE_LINE: f32 = 28.0;
+/// Altura de linha do título de um item da lista.
+const NEWS_ITEM_LINE: f32 = 17.0;
+/// Recuo de um item de lista dentro do artigo.
+const NEWS_LIST_INDENT: f32 = 20.0;
+/// Centro do marcador de um item de lista, medido da margem do texto.
+const NEWS_BULLET_CENTER: f32 = 7.0;
+/// Raio do marcador de um item de lista do artigo.
+const NEWS_BULLET_RADIUS: f32 = 1.7;
+/// Faixa de informações da página do pacote: os dois fios de 1 px, 14 px de
+/// recuo no topo e na base e três linhas de 13, 22 e 14 px.
+const INFO_STRIP_HEIGHT: f32 = 85.0;
+/// Largura fixa da coluna de informação da página do pacote.
+const INFO_COLUMN_WIDTH: f32 = 240.0;
+/// Espaço entre as duas colunas do corpo da página do pacote.
+const COLUMN_GAP: f32 = 40.0;
+/// Abaixo desta largura a coluna de informação desce para baixo da descrição.
+const STACKED_COLUMNS_WIDTH: f32 = 760.0;
+/// Quantos nomes aparecem antes do atalho que mostra todas as dependências.
+const COLLAPSE_LIMIT: usize = 16;
+/// Recuo à direita do comando de instalação: os 24 px do glifo de copiar e 8 px
+/// de respiro até o texto.
+const INSTALL_COPY_WIDTH: f32 = 32.0;
+/// Respiro lateral mínimo dos valores da faixa: nenhum encosta nos fios.
+const STAT_SIDE_PADDING: f32 = 16.0;
+/// Abaixo desta largura por coluna a faixa dispensa as colunas opcionais, para
+/// o valor não ser cortado numa janela estreita.
+const STAT_MIN_COLUMN_WIDTH: f32 = 112.0;
+/// Deslocamento da primeira linha de um texto com entrelinha maior que a fonte:
+/// o egui alinha os glifos no topo da caixa de linha, o protótipo no meio dela.
+const BODY_FIRST_LINE_OFFSET: f32 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
@@ -65,6 +104,9 @@ pub struct Store {
     /// Idioma gravado em disco. `--lang` muda só `config.language`, para que
     /// outras gravações (seções abertas, notícias lidas) não o tornem permanente.
     saved_language: LangPreference,
+    /// Tema gravado em disco. `--theme` muda só `config.theme`, para que o
+    /// popover mostre o tema em uso sem tornar a escolha permanente.
+    saved_theme: config::ThemeSetting,
     lang: Lang,
     tab: Tab,
     query: String,
@@ -98,12 +140,16 @@ pub struct Store {
     queue_install: Vec<Package>,
     queue_remove: Vec<Package>,
     queue_review: bool,
+    /// Abre o popover de ajustes no próximo frame (Ctrl+, ou --demo-settings).
+    settings_open: bool,
     pending_batch: bool,
     news: news::NewsFeed,
     news_loading: bool,
     news_error: Option<String>,
-    /// Links das notícias abertas nesta sessão, da página de Notícias.
-    news_open: HashSet<String>,
+    /// Link da notícia selecionada na página de Notícias.
+    news_selected: Option<String>,
+    /// Em janela estreita o artigo ocupa a coluna no lugar da lista.
+    news_reading: bool,
     /// Link da notícia que o próximo frame deve trazer para o topo da tela.
     news_scroll_to: Option<String>,
     /// Seções abertas da página de manutenção, pelos ids de `MAINTENANCE_SECTIONS`.
@@ -133,12 +179,10 @@ impl Store {
         let mut app = Self::state(demo);
         app.ctx = cc.egui_ctx.clone();
         app.saved_language = config.language;
+        app.saved_theme = config.theme;
         app.config = config;
         if demo {
-            // A prévia não herda o que o usuário leu ou deixou aberto, para
-            // abrir igual em qualquer máquina.
-            app.config.news_read.clear();
-            app.config.maintenance_open.clear();
+            discard_user_config(&mut app.config);
         }
         app.lang = lang;
         // Opens the sections the user left expanded, ignoring unknown ids.
@@ -194,6 +238,7 @@ impl Store {
             ctx: egui::Context::default(),
             config: config::Config::default(),
             saved_language: LangPreference::System,
+            saved_theme: config::ThemeSetting::System,
             lang: i18n::resolve_lang(LangPreference::System),
             tab: Tab::Explore,
             query: String::new(),
@@ -227,11 +272,13 @@ impl Store {
             queue_install: vec![],
             queue_remove: vec![],
             queue_review: false,
+            settings_open: false,
             pending_batch: false,
             news: news::NewsFeed::default(),
             news_loading: false,
             news_error: None,
-            news_open: HashSet::new(),
+            news_selected: None,
+            news_reading: false,
             news_scroll_to: None,
             maintenance_open: HashSet::new(),
             history_filter: 0,
@@ -269,12 +316,19 @@ impl Store {
             self.worker(move || Message::Catalog(catalog::load_for_lang(prefer_pt)));
         }
     }
-    fn set_theme(&mut self, theme: config::ThemeSetting) {
+    /// Applies a theme, optionally persisting it, so `--theme` changes only
+    /// the current run.
+    pub fn apply_theme(&mut self, theme: config::ThemeSetting, persist: bool) {
         self.config.theme = theme;
+        if persist {
+            self.saved_theme = theme;
+        }
         if let Err(error) = design::set_theme(&self.ctx, theme_preference(theme), false) {
             self.error = Some(error);
         }
-        self.save_config();
+        if persist {
+            self.save_config();
+        }
     }
     fn save_config(&mut self) {
         if self.demo {
@@ -284,11 +338,12 @@ impl Store {
             self.error = Some(error);
         }
     }
-    /// The configuration as it should be written: the language chosen in
-    /// Preferences, never a one-run `--lang` override.
+    /// The configuration as it should be written: the theme and language
+    /// chosen in Preferences, never a one-run `--theme`/`--lang` override.
     fn config_to_save(&self) -> config::Config {
         config::Config {
             language: self.saved_language,
+            theme: self.saved_theme,
             ..self.config.clone()
         }
     }
@@ -349,6 +404,11 @@ impl Store {
     }
     /// Abre a confirmação da ação principal do aplicativo aberto ou, sem
     /// aplicativo, a atualização completa.
+    /// Abre o popover de ajustes na prévia (`--demo-settings`).
+    pub fn open_demo_settings(&mut self) {
+        self.settings_open = true;
+    }
+
     pub fn open_demo_confirmation(&mut self) {
         if !self.demo {
             return;
@@ -447,10 +507,8 @@ impl Store {
                 .strip_prefix("news")
                 .and_then(|rest| rest.parse::<usize>().ok())
                 .and_then(|position| position.checked_sub(1));
-            if let Some(item) = index.and_then(|index| self.news.items.get(index)) {
-                let link = item.link.clone();
-                self.news_open.insert(link.clone());
-                self.mark_news_read([link]);
+            if let Some(item) = index.and_then(|index| self.news.items.get(index)).cloned() {
+                self.select_news(&item);
             }
         }
     }
@@ -466,313 +524,421 @@ impl Store {
             };
         }
     }
+    /// Título da página de onde o pacote foi aberto, para o botão de voltar.
+    fn origin_title(&self) -> &'static str {
+        let s = self.s();
+        match self.tab {
+            Tab::Explore => s.title_explore,
+            Tab::Installed => s.title_installed,
+            Tab::Updates => s.title_updates,
+            Tab::News => s.title_news,
+            Tab::Categories => s.title_categories,
+            Tab::Maintenance => s.title_maintenance,
+        }
+    }
+    /// Comando de terminal que a instalação deste pacote executaria.
+    fn install_command(&self, package: &Package) -> Option<String> {
+        let operation = Operation::Install(package.clone());
+        let commands = backend::operation_commands(&operation, &self.config).ok()?;
+        let lines: Vec<String> = commands
+            .into_iter()
+            .map(|(program, args)| {
+                std::iter::once(program)
+                    .chain(args)
+                    .collect::<Vec<String>>()
+                    .join(" ")
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join(" && "))
+    }
+    /// Página do aplicativo: volta para a página de origem, cabeçalho com as
+    /// ações, faixa de informações e as colunas de descrição e de informação.
     fn package_page(&mut self, ui: &mut egui::Ui, package: &Package) {
         let s = self.s();
-        if design::back_button_labeled(ui, s.back)
-            .on_hover_text(s.back_tooltip)
-            .clicked()
-        {
-            self.close_package();
-            return;
-        }
-        ui.add_space(18.0);
-        if let Some(error) = &self.error {
-            design::callout(ui, design::Notice::Error, error);
-            ui.add_space(10.0);
-        }
         let update = self.available_update(package).cloned();
-        let colors = design::palette(ui.ctx());
-        let installed = package.installed_version.is_some();
+        let installed = self.is_installed(package);
         let queued = self.queued_install(&package.name) || self.queued_remove(&package.name);
+        let origin = self.origin_title();
+        let command = self.install_command(package);
+        let details = self.details.clone();
+        let homepage = details
+            .as_ref()
+            .and_then(|details| details.url.clone())
+            .or_else(|| {
+                self.catalog
+                    .metadata
+                    .get(&package.name)
+                    .and_then(|metadata| metadata.homepage.clone())
+            });
+        let column = ui.max_rect();
+        // A linha de volta fica 8 px acima da coluna de conteúdo, como no protótipo.
+        let mut back_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("package_back")
+                .max_rect(egui::Rect::from_min_size(
+                    egui::pos2(column.left(), column.top() - 8.0),
+                    egui::vec2(column.width(), 28.0),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let back = design::back_button_labeled(&mut back_ui, origin)
+            .on_hover_text(s.back_tooltip)
+            .clicked();
+        let mut body = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("package_body")
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(column.left(), column.top() + 32.0),
+                    column.max,
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let mut action: Option<PageAction> = None;
         egui::ScrollArea::vertical()
             .id_salt("package_page")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    design::app_icon_static(ui, package, 112.0);
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(8.0);
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.add(
-                            egui::Label::new(design::heading(display_name(package), 30.0)).wrap(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(tagline(package))
-                                    .size(15.0)
-                                    .color(colors.secondary),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(14.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                            let operation = if let Some(available) = &update {
-                                Some(Operation::Update(available.clone()))
-                            } else if installed {
-                                None
-                            } else {
-                                Some(Operation::Install(package.clone()))
-                            };
-                            if let Some(operation) = operation {
-                                let label = if matches!(operation, Operation::Update(_)) {
-                                    s.update
-                                } else {
-                                    s.install
-                                };
-                                if design::pill_tone(
-                                    ui,
-                                    label,
-                                    self.allowed(&operation) && !self.updates_loading,
-                                    design::Tone::Primary,
-                                    96.0,
-                                )
-                                .clicked()
-                                {
-                                    self.ask(operation);
-                                }
-                            }
-                            if installed {
-                                if design::pill_tone(
-                                    ui,
-                                    s.remove,
-                                    self.allowed(&Operation::Remove(package.clone())),
-                                    design::Tone::Secondary,
-                                    96.0,
-                                )
-                                .clicked()
-                                {
-                                    self.ask(Operation::Remove(package.clone()));
-                                }
-                                if let Some(desktop) = package.desktop_file.clone()
-                                    && design::pill_tone(
-                                        ui,
-                                        s.open,
-                                        !self.running,
-                                        design::Tone::Secondary,
-                                        0.0,
-                                    )
-                                    .on_hover_text(s.open_app)
-                                    .clicked()
-                                {
-                                    self.launch(&desktop);
-                                }
-                            }
-                            let queue = design::pill_toggle(
-                                ui,
-                                if queued { s.in_queue } else { s.add_to_queue },
-                                !self.running,
-                                queued,
-                                0.0,
-                            );
-                            if queue.clicked() {
-                                self.toggle_queue(package);
-                            }
-                            if installed && update.is_none() {
-                                let font = egui::FontId::proportional(13.0);
-                                let galley = ui.painter().layout_no_wrap(
-                                    s.installed_label.into(),
-                                    font,
-                                    colors.secondary,
-                                );
-                                let (badge_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(galley.size().x + 24.0, 28.0),
-                                    egui::Sense::hover(),
-                                );
-                                let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(
-                                    egui::Rect::from_center_size(
-                                        egui::pos2(badge_rect.left() + 11.0, badge_rect.center().y),
-                                        egui::vec2(14.0, 14.0),
-                                    ),
-                                ));
-                                icon_ui.visuals_mut().override_text_color = Some(colors.secondary);
-                                design::line_icon(&mut icon_ui, design::NavIcon::Check, 14.0);
-                                ui.painter().galley(
-                                    egui::pos2(
-                                        badge_rect.left() + 22.0,
-                                        badge_rect.center().y - galley.size().y * 0.5,
-                                    ),
-                                    galley,
-                                    colors.secondary,
-                                );
-                            }
-                        });
-                    });
-                });
-                ui.add_space(26.0);
-                let available = if package.source == Source::Local && update.is_none() {
-                    s.not_found.to_owned()
-                } else {
-                    update.as_ref().unwrap_or(package).version.clone()
-                };
-                let row1 = [
-                    (s.meta_package, package.name.clone()),
-                    (
-                        s.meta_installed,
-                        package
-                            .installed_version
-                            .clone()
-                            .unwrap_or_else(|| s.not_installed.to_owned()),
-                    ),
-                    (s.meta_available, available),
-                    (s.meta_source, source_label(&package.source, s)),
-                ];
-                let mut row2: Vec<(&str, String)> = Vec::new();
-                if let Some(details) = &self.details {
-                    if let Some(size) = &details.download_size {
-                        row2.push((s.meta_download_size, size.clone()));
-                    }
-                    if let Some(size) = &details.installed_size {
-                        row2.push((s.meta_installed_size, size.clone()));
-                    }
-                    if !details.licenses.is_empty() {
-                        row2.push((s.meta_license, details.licenses.join(", ")));
-                    }
-                    if let Some(packager) = &details.packager {
-                        row2.push((s.meta_maintainer, packager.clone()));
-                    }
-                    if let Some(date) = &details.build_date {
-                        row2.push((s.meta_updated, date.clone()));
-                    }
-                }
-                metadata_rows_card(ui, &row1, &row2);
+            .show(&mut body, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                self.package_header(
+                    ui,
+                    package,
+                    update.as_ref(),
+                    installed,
+                    queued,
+                    command.as_deref(),
+                    homepage.as_deref(),
+                    &mut action,
+                );
+                ui.add_space(24.0);
+                info_strip(
+                    ui,
+                    &info_columns(package, details.as_ref(), update.as_ref(), self.lang, s),
+                );
+                // Avisos de origem e de estado ficam entre a faixa e as colunas.
+                ui.add_space(12.0);
+                let mut notice = false;
                 if package.source == Source::Local {
-                    ui.add_space(12.0);
                     design::callout(ui, design::Notice::Info, s.local_origin_notice);
+                    notice = true;
                 }
                 if package.source == Source::Aur {
-                    ui.add_space(12.0);
                     aur_notice_card(
                         ui,
-                        self.details
-                            .as_ref()
-                            .and_then(|details| details.aur.as_ref()),
+                        details.as_ref().and_then(|details| details.aur.as_ref()),
                         s,
                     );
+                    notice = true;
                 }
+                if let Some(error) = self.error.clone() {
+                    design::callout(ui, design::Notice::Error, &error);
+                    notice = true;
+                }
+                if notice {
+                    ui.add_space(12.0);
+                }
+                // Sem avisos, os 12 px acima somam os 24 px do protótipo entre a
+                // faixa e o corpo; com avisos, cada um ganha o seu respiro.
                 ui.add_space(12.0);
-                if self.details_loading {
+                if self.details_loading && details.is_none() {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(egui::Spinner::new().size(13.0));
                         ui.label(
-                            RichText::new(s.loading_details)
-                                .size(12.0)
-                                .color(colors.secondary),
+                            design::text(design::TextRole::Callout, s.loading_details)
+                                .color(design::palette(ui.ctx()).secondary),
                         );
                     });
+                    ui.add_space(12.0);
                 }
-                if let Some(details) = self.details.clone() {
-                    self.details_card(ui, package, &details, s);
-                }
+                self.package_columns(
+                    ui,
+                    package,
+                    details.as_ref(),
+                    homepage.as_deref(),
+                    command.as_deref(),
+                    &mut action,
+                );
                 if let Some(error) = self.details_error.clone() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(error).size(12.0).color(colors.secondary));
+                    ui.add_space(12.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(error)
+                                .size(design::TextRole::Callout.size())
+                                .color(design::palette(ui.ctx()).secondary),
+                        )
+                        .wrap(),
+                    );
                 }
                 let related = related_indices(&self.catalog, &package.name);
                 if !related.is_empty() {
                     ui.add_space(32.0);
-                    ui.label(design::heading(s.section_related, 20.0));
-                    ui.add_space(6.0);
-                    self.catalog_grid(ui, &related, "related");
+                    section_title(ui, s.section_related);
+                    ui.add_space(10.0);
+                    self.catalog_grid(ui, &related, "related", true);
                 }
-                ui.add_space(28.0);
+                ui.add_space(32.0);
             });
+        if back {
+            self.close_package();
+            return;
+        }
+        match action {
+            Some(PageAction::Ask(operation)) => self.ask(*operation),
+            Some(PageAction::Queue) => self.toggle_queue(package),
+            Some(PageAction::OpenLink(url)) => self.open_link(&url),
+            Some(PageAction::Launch(desktop)) => self.launch(&desktop),
+            None => {}
+        }
     }
-    /// Metadata, AUR context, description, screenshots and dependencies that
-    /// arrive after the page is already visible.
-    fn details_card(
+    /// Cabeçalho da página: ícone de 96 px, nome, resumo e as ações em cápsulas.
+    #[allow(clippy::too_many_arguments)]
+    fn package_header(
+        &self,
+        ui: &mut egui::Ui,
+        package: &Package,
+        update: Option<&Package>,
+        installed: bool,
+        queued: bool,
+        command: Option<&str>,
+        homepage: Option<&str>,
+        action: &mut Option<PageAction>,
+    ) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 96.0), egui::Sense::hover());
+        let mut icon_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(rect.min, egui::Vec2::splat(96.0))),
+        );
+        design::app_icon_static(&mut icon_ui, package, 96.0);
+        let text_left = rect.left() + 96.0 + 20.0;
+        let text_width = (rect.right() - text_left).max(0.0);
+        let mut text_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("package_title")
+                .max_rect(egui::Rect::from_min_size(
+                    egui::pos2(text_left, rect.top()),
+                    egui::vec2(text_width, 54.0),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        text_ui.spacing_mut().item_spacing.y = 2.0;
+        text_ui.add(
+            egui::Label::new(design::text(
+                design::TextRole::LargeTitle,
+                display_name(package),
+            ))
+            .truncate()
+            .selectable(false),
+        );
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(tagline(package))
+                    .size(15.0)
+                    .color(colors.secondary),
+            )
+            .truncate()
+            .selectable(false),
+        );
+        // As cápsulas ficam 14 px abaixo do resumo, na altura fixa do protótipo.
+        let mut actions = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("package_actions")
+                .max_rect(egui::Rect::from_min_size(
+                    egui::pos2(text_left, rect.top() + 68.0),
+                    egui::vec2(text_width, 28.0),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        actions.spacing_mut().item_spacing.x = 8.0;
+        let primary = if let Some(available) = update {
+            Some(Operation::Update(available.clone()))
+        } else if installed {
+            None
+        } else {
+            Some(Operation::Install(package.clone()))
+        };
+        match &primary {
+            Some(operation) => {
+                let label = if matches!(operation, Operation::Update(_)) {
+                    s.update
+                } else {
+                    s.install
+                };
+                let enabled = self.allowed(operation) && !self.updates_loading;
+                if design::Button::new(label)
+                    .kind(design::ButtonKind::Primary)
+                    .active(queued)
+                    .enabled(enabled)
+                    .show(&mut actions)
+                    .clicked()
+                {
+                    *action = Some(PageAction::Ask(Box::new(operation.clone())));
+                }
+            }
+            // Instalado e sem atualização: remover é a única ação principal.
+            None => {
+                let operation = Operation::Remove(package.clone());
+                if design::Button::new(s.remove)
+                    .kind(design::ButtonKind::Destructive)
+                    .active(queued)
+                    .enabled(self.allowed(&operation))
+                    .show(&mut actions)
+                    .clicked()
+                {
+                    *action = Some(PageAction::Ask(Box::new(operation)));
+                }
+            }
+        }
+        if let Some(desktop) = package.desktop_file.clone()
+            && design::Button::new(s.open)
+                .kind(design::ButtonKind::Neutral)
+                .enabled(!self.running)
+                .show(&mut actions)
+                .on_hover_text(s.open_app)
+                .clicked()
+        {
+            *action = Some(PageAction::Launch(desktop));
+        }
+        let more =
+            design::bordered_icon_button(&mut actions, design::NavIcon::More, s.more_actions);
+        let remove = installed && primary.is_some();
+        let mut chosen: Option<PageAction> = None;
+        egui::Popup::menu(&more)
+            .align(egui::RectAlign::BOTTOM_END)
+            .gap(6.0)
+            .frame(
+                egui::Frame::popup(&ui.ctx().style_of(ui.ctx().theme()))
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(|ui| {
+                chosen = self.package_actions_menu(ui, package, remove, queued, command, homepage);
+            });
+        if chosen.is_some() {
+            *action = chosen;
+        }
+    }
+    /// Ações secundárias do cabeçalho: remover, fila, comando e site.
+    fn package_actions_menu(
+        &self,
+        ui: &mut egui::Ui,
+        package: &Package,
+        remove: bool,
+        queued: bool,
+        command: Option<&str>,
+        homepage: Option<&str>,
+    ) -> Option<PageAction> {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let mut chosen = None;
+        ui.set_width(232.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(6.0);
+        if remove && action_menu_row(ui, s.remove, colors.red_text).clicked() {
+            chosen = Some(PageAction::Ask(Box::new(Operation::Remove(
+                package.clone(),
+            ))));
+            ui.close();
+        }
+        let queue = if queued {
+            s.remove_from_queue
+        } else {
+            s.add_to_queue
+        };
+        if action_menu_row(ui, queue, colors.text).clicked() {
+            chosen = Some(PageAction::Queue);
+            ui.close();
+        }
+        if let Some(command) = command
+            && action_menu_row(ui, s.action_copy_command, colors.text).clicked()
+        {
+            ui.ctx().copy_text(command.to_owned());
+            ui.close();
+        }
+        if let Some(url) = homepage
+            && action_menu_row(ui, s.link_homepage, colors.text).clicked()
+        {
+            chosen = Some(PageAction::OpenLink(url.to_owned()));
+            ui.close();
+        }
+        ui.add_space(6.0);
+        chosen
+    }
+    /// Duas colunas: descrição e dependências à esquerda, informações à
+    /// direita. Abaixo de 760 px a coluna da direita desce para baixo.
+    fn package_columns(
         &mut self,
         ui: &mut egui::Ui,
         package: &Package,
-        details: &PackageDetails,
-        s: &'static i18n::Strings,
+        details: Option<&PackageDetails>,
+        homepage: Option<&str>,
+        command: Option<&str>,
+        action: &mut Option<PageAction>,
     ) {
-        let colors = design::palette(ui.ctx());
-        let mut opened = None;
-        let mut optional = None;
-        let mut links: Vec<(String, String)> = Vec::new();
-        let homepage = details.url.clone().or_else(|| {
-            self.catalog
-                .metadata
-                .get(&package.name)
-                .and_then(|metadata| metadata.homepage.clone())
-        });
-        if let Some(url) = homepage {
-            links.push((s.link_homepage.to_owned(), url));
+        let width = ui.available_width();
+        if width < STACKED_COLUMNS_WIDTH {
+            self.package_description(ui, package, details, width);
+            ui.add_space(32.0);
+            self.package_information(ui, package, details, homepage, command, action);
+            return;
         }
-        if let Some(aur) = &details.aur {
-            links.push((
-                s.aur_view_page.to_owned(),
-                format!("https://aur.archlinux.org/packages/{}", aur.pkgbase),
-            ));
-            links.push((
-                s.aur_view_pkgbuild.to_owned(),
-                format!(
-                    "https://aur.archlinux.org/cgit/aur.git/tree/PKGBUILD?h={}",
-                    aur.pkgbase
-                ),
-            ));
-        }
-        if !links.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(16.0, 8.0);
-                for (label, url) in &links {
-                    if design::link_button(ui, label).clicked() {
-                        opened = Some(url.clone());
-                    }
-                }
-            });
-        }
-        if let Some(aur) = &details.aur {
-            let mut stats = vec![
-                format!("{} {}", s.aur_votes, aur.num_votes),
-                format!("{} {:.2}", s.aur_popularity, aur.popularity),
-            ];
-            if let Some(maintainer) = &aur.maintainer {
-                stats.push(format!("{} {maintainer}", s.label_maintainer));
-            }
-            if let Some(modified) = aur.last_modified {
-                stats.push(format!("{} {}", s.label_updated, format_date(modified)));
-            }
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(stats.join("  ·  "))
-                    .size(12.0)
-                    .color(colors.secondary),
+        let left = (width - INFO_COLUMN_WIDTH - COLUMN_GAP).max(0.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(left, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.package_description(ui, package, details, left),
             );
-        }
-        let long_description = self
+            ui.add_space(COLUMN_GAP);
+            ui.allocate_ui_with_layout(
+                egui::vec2(INFO_COLUMN_WIDTH, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| self.package_information(ui, package, details, homepage, command, action),
+            );
+        });
+    }
+    /// Coluna da esquerda: descrição longa, capturas e dependências opcionais.
+    fn package_description(
+        &mut self,
+        ui: &mut egui::Ui,
+        package: &Package,
+        details: Option<&PackageDetails>,
+        width: f32,
+    ) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let description = self
             .catalog
             .metadata
             .get(&package.name)
-            .and_then(|metadata| metadata.long_description.clone());
-        let has_body = long_description.is_some()
-            || !self.screenshots.is_empty()
-            || !details.optional_deps.is_empty()
-            || !details.required_by.is_empty()
-            || !details.depends_on.is_empty();
-        if has_body && (!links.is_empty() || details.aur.is_some()) {
-            ui.add_space(16.0);
-            let y = ui.cursor().top();
-            ui.painter().hline(
-                ui.available_rect_before_wrap().x_range(),
-                y,
-                egui::Stroke::new(1.0, colors.separator),
-            );
-            ui.add_space(16.0);
-        }
-        if let Some(description) = long_description {
-            ui.label(design::heading(s.section_description, 20.0));
-            ui.add_space(6.0);
-            let measure = ui.available_width().min(720.0);
-            ui.allocate_ui(egui::vec2(measure, 0.0), |ui| {
-                ui.add(egui::Label::new(RichText::new(description).size(13.0)).wrap());
-            });
+            .and_then(|metadata| metadata.long_description.clone())
+            .filter(|text| !text.trim().is_empty())
+            // Sem descrição longa a seção mostra a curta: nada é inventado.
+            .or_else(|| Some(package.description.clone()))
+            .filter(|text| !text.trim().is_empty());
+        if let Some(description) = description {
+            section_title(ui, s.section_description);
+            // O egui coloca os glifos no topo da caixa de linha e o protótipo os
+            // centraliza nela: a primeira linha desce meio espaço de entrelinha.
+            ui.add_space(8.0 + BODY_FIRST_LINE_OFFSET);
+            let measure = width.min(620.0);
+            // Corpo de 13 px com 20 px de entrelinha, como no protótipo.
+            let galley = ui.painter().layout_job(row_text(
+                &description,
+                design::font(design::TextRole::Body),
+                colors.text,
+                20.0,
+                usize::MAX,
+                measure,
+            ));
+            ui.add(egui::Label::new(egui::WidgetText::Galley(galley)).selectable(true));
         }
         if !self.screenshots.is_empty() {
             ui.add_space(24.0);
-            ui.label(design::heading(s.section_screenshots, 20.0));
+            section_title(ui, s.section_screenshots);
             ui.add_space(8.0);
             let textures: Vec<&egui::TextureHandle> = self
                 .screenshots
@@ -800,105 +966,192 @@ impl Store {
                     ui.add_space(6.0);
                 });
         }
-        if !details.optional_deps.is_empty() {
+        if let Some(details) = details
+            && !details.optional_deps.is_empty()
+        {
             ui.add_space(24.0);
-            ui.label(design::heading(s.section_optional_deps, 20.0));
+            section_title(ui, s.section_optional_deps);
             ui.add_space(8.0);
-            design::card_frame(ui.ctx()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 0.0;
+            let mut install: Option<String> = None;
+            let last = details.optional_deps.len() - 1;
+            design::group(ui, |ui| {
                 for (index, dependency) in details.optional_deps.iter().enumerate() {
-                    if index > 0 {
-                        let y = ui.cursor().top();
-                        ui.painter().hline(
-                            ui.available_rect_before_wrap().x_range(),
-                            y,
-                            egui::Stroke::new(1.0, colors.separator),
-                        );
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        ui.set_min_height(24.0);
-                        ui.label(RichText::new(&dependency.package).size(13.0).strong());
-                        let button_reserve = 92.0;
-                        let desc_max = (ui.available_width() - button_reserve).max(40.0);
-                        if !dependency.description.is_empty() {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(desc_max.min(ui.available_width()), 20.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
+                    design::row(
+                        ui,
+                        ("optional_dependency", &dependency.package),
+                        40.0,
+                        14.0,
+                        index == last,
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&dependency.package)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(colors.text),
+                                )
+                                .selectable(false),
+                            );
+                            // A descrição ocupa o meio e o selo ou a cápsula
+                            // ficam na ponta direita da linha.
+                            let description = (ui.available_width() - 118.0).max(40.0);
+                            if !dependency.description.is_empty() {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(description, 20.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&dependency.description)
+                                                    .size(12.0)
+                                                    .color(colors.secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&dependency.description)
-                                                .size(12.5)
-                                                .color(colors.secondary),
-                                        )
-                                        .truncate(),
-                                    );
+                                    if dependency.installed {
+                                        dependency_installed(ui, s.installed_label);
+                                    } else if design::Button::new(s.install)
+                                        .small()
+                                        .show(ui)
+                                        .clicked()
+                                    {
+                                        install = Some(dependency.package.clone());
+                                    }
                                 },
                             );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if dependency.installed {
-                                design::tag(ui, s.installed_badge, design::Notice::Info);
-                            } else if design::small_pill(ui, s.install, true, false).clicked() {
-                                optional = Some(dependency.package.clone());
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
+                        },
+                    );
+                }
+            });
+            if let Some(name) = install {
+                self.install_optional(&name);
+            }
+        }
+    }
+    /// Coluna da direita: pacote, mantenedor, site e dependências.
+    fn package_information(
+        &mut self,
+        ui: &mut egui::Ui,
+        package: &Package,
+        details: Option<&PackageDetails>,
+        homepage: Option<&str>,
+        command: Option<&str>,
+        action: &mut Option<PageAction>,
+    ) {
+        let s = self.s();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        section_title(ui, s.section_information);
+        ui.add_space(8.0);
+        let maintainer = if package.source == Source::Aur {
+            details.and_then(|details| details.aur.as_ref()).map(|aur| {
+                aur.maintainer
+                    .clone()
+                    .unwrap_or_else(|| s.aur_tag_orphan.to_owned())
+            })
+        } else {
+            details.and_then(|details| details.packager.clone())
+        };
+        let depends_on = details
+            .map(|details| details.depends_on.clone())
+            .unwrap_or_default();
+        let required_by = details
+            .map(|details| details.required_by.clone())
+            .unwrap_or_default();
+        let rows = 1
+            + usize::from(maintainer.is_some())
+            + usize::from(homepage.is_some())
+            + usize::from(!depends_on.is_empty())
+            + usize::from(!required_by.is_empty())
+            + usize::from(command.is_some());
+        let mut index = 1;
+        info_row(ui, s.label_package, rows == index, |ui| {
+            mono_value(ui, &package.name);
+        });
+        if let Some(maintainer) = &maintainer {
+            index += 1;
+            info_row(ui, s.label_maintainer, rows == index, |ui| {
+                info_value(ui, maintainer, design::font(design::TextRole::Body));
+            });
+        }
+        if let Some(url) = homepage {
+            index += 1;
+            info_row(ui, s.link_homepage, rows == index, |ui| {
+                let label = elide(
+                    ui,
+                    url.trim_start_matches("https://")
+                        .trim_start_matches("http://"),
+                    design::font(design::TextRole::Body),
+                    ui.available_width() - 24.0,
+                );
+                if design::link_button(ui, &label).clicked() {
+                    *action = Some(PageAction::OpenLink(url.to_owned()));
                 }
             });
         }
-        if !details.required_by.is_empty() {
-            ui.add_space(24.0);
-            ui.label(design::heading(s.section_required_by, 20.0));
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                for name in &details.required_by {
-                    design::neutral_chip(ui, name, false);
-                }
-            });
-        }
-        if !details.depends_on.is_empty() {
-            const COLLAPSE_LIMIT: usize = 16;
-            ui.add_space(24.0);
-            ui.label(design::heading(s.section_dependencies, 20.0));
-            ui.add_space(8.0);
-            let total = details.depends_on.len();
-            let visible = if self.deps_expanded {
-                total
-            } else {
-                total.min(COLLAPSE_LIMIT)
-            };
-            let mut toggle_deps = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for dep in details.depends_on.iter().take(visible) {
-                    design::neutral_chip(ui, dep, true);
-                }
+        if !depends_on.is_empty() {
+            index += 1;
+            let last = rows == index;
+            let mut toggle = false;
+            info_row(ui, s.label_depends_on, last, |ui| {
+                let total = depends_on.len();
+                let visible = if self.deps_expanded {
+                    total
+                } else {
+                    total.min(COLLAPSE_LIMIT)
+                };
+                let names = depends_on[..visible].join(", ");
+                mono_value(ui, &names);
                 if total > COLLAPSE_LIMIT {
+                    ui.add_space(4.0);
                     let label = if self.deps_expanded {
                         s.arch_news_hide.to_owned()
                     } else {
                         format!("{} ({total})", s.arch_news_show_all)
                     };
                     if design::subtle_button(ui, &label, true).clicked() {
-                        toggle_deps = true;
+                        toggle = true;
                     }
                 }
             });
-            if toggle_deps {
+            if toggle {
                 self.deps_expanded = !self.deps_expanded;
             }
         }
-        if let Some(url) = opened {
-            self.open_link(&url);
+        if !required_by.is_empty() {
+            index += 1;
+            info_row(ui, s.section_required_by, rows == index, |ui| {
+                mono_value(ui, &required_by.join(", "));
+            });
         }
-        if let Some(name) = optional {
-            self.install_optional(&name);
+        if let Some(command) = command {
+            info_row(ui, s.label_install_command, true, |ui| {
+                // O comando quebra na largura da coluna menos o glifo de copiar;
+                // o glifo fica na borda direita, centrado na primeira linha.
+                let text_width = (ui.available_width() - INSTALL_COPY_WIDTH).max(40.0);
+                let text = ui.allocate_ui_with_layout(
+                    egui::vec2(text_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_width);
+                        mono_value(ui, command);
+                    },
+                );
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        ui.max_rect().right() - 24.0,
+                        text.response.rect.top() + (18.0 - 24.0) * 0.5,
+                    ),
+                    egui::vec2(24.0, 24.0),
+                );
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                design::copy_icon_button(&mut child, "install_command", command, s.copy, s.copied);
+            });
         }
     }
     fn launch(&mut self, desktop_file: &str) {
@@ -940,16 +1193,31 @@ impl Store {
         let name = name.to_owned();
         self.worker(move || Message::OptionalDep(name.clone(), resolve_official(&query, &name)));
     }
-    fn catalog_grid(&mut self, ui: &mut egui::Ui, indices: &[usize], section: &str) {
+    /// Mosaico de tiles de 76 px, sem espaço entre as linhas e com o fio
+    /// separador a partir da coluna do texto. `completes_list` diz se a última
+    /// linha de `indices` é também a última do mosaico todo, como nos pedaços
+    /// visíveis da lista virtualizada.
+    fn catalog_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        indices: &[usize],
+        section: &str,
+        completes_list: bool,
+    ) {
         let columns = columns(ui.available_width());
-        let width = (ui.available_width() - (columns - 1) as f32 * 24.0) / columns as f32;
-        for row in indices.chunks(columns) {
-            let (row_rect, _) = ui
-                .allocate_exact_size(egui::vec2(ui.available_width(), 80.0), egui::Sense::hover());
-            for (column, &index) in row.iter().enumerate() {
+        let width = (ui.available_width() - (columns - 1) as f32 * TILE_GAP) / columns as f32;
+        let rows = indices.len().div_ceil(columns);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (row, indices) in indices.chunks(columns).enumerate() {
+            let (row_rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), TILE_HEIGHT),
+                egui::Sense::hover(),
+            );
+            let last = completes_list && row + 1 == rows;
+            for (column, &index) in indices.iter().enumerate() {
                 let rect = egui::Rect::from_min_size(
-                    row_rect.min + egui::vec2(column as f32 * (width + 24.0), 0.0),
-                    egui::vec2(width, 80.0),
+                    row_rect.min + egui::vec2(column as f32 * (width + TILE_GAP), 0.0),
+                    egui::vec2(width, TILE_HEIGHT),
                 );
                 let package = self.catalog.packages[index].clone();
                 let mut child = ui.new_child(
@@ -957,7 +1225,157 @@ impl Store {
                         .id_salt((section, index))
                         .max_rect(rect),
                 );
-                self.package_row(&mut child, &package, false);
+                self.package_tile(&mut child, &package, last);
+            }
+        }
+    }
+    /// Tile do mosaico: ícone de 48 px, nome em headline, chamada em callout de
+    /// até duas linhas e a cápsula de 24 px da ação.
+    fn package_tile(&mut self, ui: &mut egui::Ui, package: &Package, last: bool) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), TILE_HEIGHT),
+            egui::Sense::hover(),
+        );
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let installed = self.installed_versions.contains_key(&package.name)
+            || package.installed_version.is_some();
+        let op = self
+            .available_update(package)
+            .cloned()
+            .map(Operation::Update)
+            .or_else(|| (!installed).then(|| Operation::Install(package.clone())));
+        let label = match &op {
+            Some(Operation::Update(_)) => s.update,
+            Some(_) => s.install,
+            None => s.details,
+        };
+        let queued = self.queued_install(&package.name) || self.queued_remove(&package.name);
+        // The capsule keeps its width; the queue chip borrows room from the
+        // tagline only while the pointer is over the tile.
+        let action_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - TILE_ACTION_WIDTH, rect.center().y - 12.0),
+            egui::pos2(rect.right(), rect.center().y + 12.0),
+        );
+        let mut action_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("tile_action", &package.name))
+                .max_rect(action_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let action = design::Button::new(label)
+            .small()
+            .enabled(op.as_ref().is_none_or(|op| self.allowed(op)))
+            .show(&mut action_ui);
+        let queue_rect = egui::Rect::from_min_size(
+            egui::pos2(action.rect.left() - 8.0 - 24.0, rect.center().y - 12.0),
+            egui::vec2(24.0, 24.0),
+        );
+        let hovered = ui.rect_contains_pointer(rect);
+        let text_left = rect.left() + 60.0;
+        let text_right = ui.ctx().animate_value_with_time(
+            ui.id().with(("tile_text_right", &package.name)),
+            if hovered || queued {
+                queue_rect.left() - 8.0
+            } else {
+                action.rect.left() - 12.0
+            },
+            0.12,
+        );
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 24.0, rect.center().y),
+            egui::Vec2::splat(48.0),
+        );
+        let mut icon_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("tile_icon", &package.name))
+                .max_rect(icon_rect),
+        );
+        design::app_icon_static(&mut icon_ui, package, 48.0);
+        let name = display_name(package).to_owned();
+        let summary = tagline(package).to_owned();
+        let text_width = (text_right - text_left).max(1.0);
+        let name_galley = ui.painter().layout_job(row_text(
+            &name,
+            design::font(design::TextRole::Headline),
+            colors.text,
+            17.0,
+            1,
+            text_width,
+        ));
+        let summary_galley = ui.painter().layout_job(row_text(
+            &summary,
+            design::font(design::TextRole::Callout),
+            colors.secondary,
+            16.0,
+            2,
+            text_width,
+        ));
+        // Name and tagline are centered as one block on the 48 px icon, so one
+        // and two line taglines both sit balanced in the tile.
+        let name_height = name_galley.size().y;
+        let block = name_height + summary_galley.size().y;
+        let name_top = rect.center().y - block * 0.5;
+        row_text_line(
+            ui,
+            ("tile_text", &package.name, 0),
+            egui::pos2(text_left, name_top),
+            name_galley,
+            &name,
+        );
+        row_text_line(
+            ui,
+            ("tile_text", &package.name, 1),
+            egui::pos2(text_left, name_top + name_height),
+            summary_galley,
+            &summary,
+        );
+        if !last {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 60.0, rect.bottom() - 1.0),
+                    rect.right_bottom(),
+                ),
+                0.0,
+                colors.separator,
+            );
+        }
+        let body_rect =
+            egui::Rect::from_min_max(rect.min, egui::pos2(queue_rect.left() - 8.0, rect.bottom()));
+        let response = ui
+            .interact(
+                body_rect,
+                ui.id().with(("tile", &package.name)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if action.clicked() {
+            if let Some(op) = op {
+                self.ask(op);
+            } else {
+                self.open_package(package.clone());
+            }
+        } else if response.clicked() {
+            self.open_package(package.clone());
+        }
+        if queued || hovered {
+            let mut queue_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("tile_queue", &package.name))
+                    .max_rect(queue_rect),
+            );
+            let chip = design::small_pill(
+                &mut queue_ui,
+                if queued { "✓" } else { "+" },
+                !self.running,
+                queued,
+            )
+            .on_hover_text(if queued { s.in_queue } else { s.add_to_queue });
+            if chip.clicked() {
+                self.toggle_queue(package);
             }
         }
     }
@@ -1060,118 +1478,57 @@ impl Store {
         );
         design::app_icon_static(&mut icon_ui, package, 48.0);
         let text_left = content_rect.left() + 60.0;
-        let grid = !metadata && repositories.is_none();
-        // The "+" pill only exists while the row is hovered or queued, so an idle
-        // tile may borrow its space. The animated edge keeps hovering from
-        // snapping the text to the narrower width in a single frame.
-        let text_right = if grid {
-            let target = if hovered || queued {
-                body_rect.right() - 4.0
-            } else {
-                action_rect.left() - 12.0
-            };
-            ui.ctx()
-                .animate_value_with_time(ui.id().with("text_right"), target, 0.12)
-        } else {
-            body_rect.right() - 4.0
-        };
+        let text_right = body_rect.right() - 4.0;
         let text_width = (text_right - text_left).max(1.0);
-        if grid {
-            let colors = design::palette(ui.ctx());
-            let name = display_name(package).to_owned();
-            let summary = tagline(package).to_owned();
-            let name_galley = ui.painter().layout_job(row_text(
-                &name,
-                design::bold_font(15.0),
-                colors.text,
-                18.0,
+        for (line, text, size, color) in [
+            (
+                0,
+                display_name(package).to_owned(),
+                15.0,
+                design::palette(ui.ctx()).text,
+            ),
+            (
                 1,
-                text_width,
-            ));
-            let summary_galley = ui.painter().layout_job(row_text(
-                &summary,
-                egui::FontId::proportional(12.0),
-                colors.secondary,
-                16.0,
+                tagline(package).to_owned(),
+                12.0,
+                design::palette(ui.ctx()).secondary,
+            ),
+            (
                 2,
-                text_width,
-            ));
-            // Name and tagline are centered as one block on the 48 px icon, so
-            // one-line and two-line taglines both sit balanced in the row. The
-            // top is animated because the tagline can rewrap while hovering.
-            let block = name_galley.size().y + 1.0 + summary_galley.size().y;
-            let name_top = ui.ctx().animate_value_with_time(
-                ui.id().with("text_top"),
-                rect.center().y - block / 2.0,
-                0.12,
-            );
-            let summary_top = name_top + name_galley.size().y + 1.0;
-            row_text_line(
-                ui,
-                ("text", &package.name, 0),
-                egui::pos2(text_left, name_top),
-                name_galley,
-                &name,
-            );
-            row_text_line(
-                ui,
-                ("text", &package.name, 1),
-                egui::pos2(text_left, summary_top),
-                summary_galley,
-                &summary,
-            );
-        }
-        if !grid {
-            for (line, text, size, color) in [
-                (
-                    0,
-                    display_name(package).to_owned(),
-                    15.0,
-                    design::palette(ui.ctx()).text,
-                ),
-                (
-                    1,
-                    tagline(package).to_owned(),
-                    12.0,
-                    design::palette(ui.ctx()).secondary,
-                ),
-                (
-                    2,
-                    if let Some(count) = repositories {
-                        format!("{count} {}", s.repo_available_many)
-                    } else if self.tab == Tab::Updates {
-                        format!(
-                            "{}  ›  {}",
-                            package.installed_version.as_deref().unwrap_or("?"),
-                            package.version
-                        )
-                    } else if metadata {
-                        format!("{} · {}", source_label(&package.source, s), package.version)
-                    } else {
-                        String::new()
-                    },
-                    11.0,
-                    design::palette(ui.ctx()).secondary,
-                ),
-            ] {
-                let line_rect = egui::Rect::from_min_size(
-                    egui::pos2(text_left, rect.top() + 14.0 + line as f32 * 18.0),
-                    egui::vec2(text_width, 18.0),
-                );
-                let mut line_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt(("text", &package.name, line))
-                        .max_rect(line_rect),
-                );
-                let rich = if line == 0 {
-                    design::heading(&text, size)
+                if let Some(count) = repositories {
+                    format!("{count} {}", s.repo_available_many)
+                } else if self.tab == Tab::Updates {
+                    format!(
+                        "{}  ›  {}",
+                        package.installed_version.as_deref().unwrap_or("?"),
+                        package.version
+                    )
+                } else if metadata {
+                    format!("{} · {}", source_label(&package.source, s), package.version)
                 } else {
-                    RichText::new(&text).size(size).color(color)
-                };
-                line_ui
-                    .add(egui::Label::new(rich).truncate().selectable(false))
-                    .on_hover_text(text);
-            }
+                    String::new()
+                },
+                11.0,
+                design::palette(ui.ctx()).secondary,
+            ),
+        ] {
+            let line_rect = egui::Rect::from_min_size(
+                egui::pos2(text_left, rect.top() + 14.0 + line as f32 * 18.0),
+                egui::vec2(text_width, 18.0),
+            );
+            let mut line_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("text", &package.name, line))
+                    .max_rect(line_rect),
+            );
+            let rich = if line == 0 {
+                design::headline(&text, size)
+            } else {
+                RichText::new(&text).size(size).color(color)
+            };
+            line_ui
+                .add(egui::Label::new(rich).truncate().selectable(false))
+                .on_hover_text(text);
         }
         let installed = self.installed_versions.contains_key(&package.name)
             || package.installed_version.is_some();
@@ -1261,21 +1618,13 @@ impl Store {
         }
     }
     fn explore(&mut self, ui: &mut egui::Ui) {
-        if let Some(error) = &self.error {
-            design::callout(ui, design::Notice::Error, error);
-            ui.add_space(10.0);
-        }
+        let s = self.s();
         if self.catalog_loading {
-            centered_loader(ui);
+            design::loading_state(ui, s.loading);
             return;
         }
-        if let Some(error) = &self.catalog_error {
-            design::callout(ui, design::Notice::Error, error);
-            ui.add_space(10.0);
-        }
-        let s = self.s();
         if self.catalog.packages.is_empty() {
-            design::empty_state(
+            self.catalog_state(
                 ui,
                 design::NavIcon::Discover,
                 s.empty_explore_title,
@@ -1283,9 +1632,18 @@ impl Store {
             );
             return;
         }
+        if let Some(error) = &self.error {
+            design::callout(ui, design::Notice::Error, error);
+            ui.add_space(10.0);
+        }
+        if let Some(error) = &self.catalog_error {
+            design::callout(ui, design::Notice::Error, error);
+            ui.add_space(10.0);
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let popular = if self.catalog.popularity_available {
                     s.section_popular
                 } else {
@@ -1294,8 +1652,8 @@ impl Store {
                 let indices: Vec<usize> = (0..self.catalog.packages.len()).take(12).collect();
                 if !indices.is_empty() {
                     section_header(ui, popular, false, s.see_all);
-                    self.catalog_grid(ui, &indices, "featured");
-                    ui.add_space(30.0);
+                    self.catalog_grid(ui, &indices, "featured", true);
+                    ui.add_space(28.0);
                 }
                 for category in catalog::CATEGORY_DEFINITIONS {
                     let indices = category_indices(&self.catalog, Some(category.id));
@@ -1306,8 +1664,8 @@ impl Store {
                         self.tab = Tab::Categories;
                         self.collection = Some(category.id.into());
                     }
-                    self.catalog_grid(ui, &indices[..indices.len().min(12)], category.id);
-                    ui.add_space(30.0);
+                    self.catalog_grid(ui, &indices[..indices.len().min(12)], category.id, true);
+                    ui.add_space(28.0);
                 }
                 for warning in &self.catalog.warnings {
                     ui.label(
@@ -1319,6 +1677,282 @@ impl Store {
                 ui.add_space(12.0);
             });
     }
+    /// Estado vazio ou de erro do catálogo, centralizado, para Explorar e
+    /// Categorias.
+    fn catalog_state(&self, ui: &mut egui::Ui, icon: design::NavIcon, title: &str, body: &str) {
+        let s = self.s();
+        match &self.catalog_error {
+            Some(error) => design::state_block(
+                ui,
+                design::NavIcon::Close,
+                design::Tint::Red,
+                s.load_error_title,
+                error,
+            ),
+            None => design::state_block(ui, icon, design::Tint::Gray, title, body),
+        }
+    }
+    /// Resultados da busca: uma lista agrupada de linhas de 60 px.
+    fn search_results(&mut self, ui: &mut egui::Ui, groups: &[Vec<usize>]) {
+        let s = self.s();
+        if groups.is_empty() {
+            match &self.error {
+                Some(error) => design::state_block(
+                    ui,
+                    design::NavIcon::Close,
+                    design::Tint::Red,
+                    s.load_error_title,
+                    error,
+                ),
+                None => design::empty_state(
+                    ui,
+                    design::NavIcon::Search,
+                    s.empty_search_title,
+                    if self.aur {
+                        s.empty_search_aur_body
+                    } else {
+                        s.empty_search_no_aur_body
+                    },
+                ),
+            }
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("search_results")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                design::group(ui, |ui| {
+                    for (position, group) in groups.iter().enumerate() {
+                        let last = position + 1 == groups.len();
+                        let packages: Vec<Package> = group
+                            .iter()
+                            .map(|&index| self.results[index].clone())
+                            .collect();
+                        if packages.len() == 1 {
+                            if self.search_result_row(ui, &packages[0], last, None) {
+                                self.open_package(packages[0].clone());
+                            }
+                        } else {
+                            self.search_result_group(ui, &packages, last);
+                        }
+                    }
+                });
+                ui.add_space(20.0);
+            });
+    }
+    /// Linha de 60 px dos resultados: ícone de 36 px, nome com a etiqueta de
+    /// origem, chamada em uma linha, versão em mono e a cápsula da ação.
+    /// Devolve se o corpo da linha foi clicado.
+    fn search_result_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        package: &Package,
+        last: bool,
+        repositories: Option<usize>,
+    ) -> bool {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let expanded = repositories.is_some() && self.expanded_packages.contains(&package.name);
+        let installed = self.installed_versions.contains_key(&package.name)
+            || package.installed_version.is_some();
+        let op = repositories
+            .is_none()
+            .then(|| {
+                self.available_update(package)
+                    .cloned()
+                    .map(Operation::Update)
+                    .or_else(|| (!installed).then(|| Operation::Install(package.clone())))
+            })
+            .flatten();
+        let label = match &op {
+            Some(Operation::Update(_)) => s.update,
+            Some(_) => s.install,
+            None => s.details,
+        };
+        let queued = self.queued_install(&package.name) || self.queued_remove(&package.name);
+        let row_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), SEARCH_ROW_HEIGHT),
+        );
+        let body_rect = egui::Rect::from_min_max(
+            row_rect.min,
+            egui::pos2(row_rect.right() - SEARCH_ROW_ACTIONS, row_rect.bottom()),
+        );
+        let body = ui
+            .interact(
+                body_rect,
+                ui.id().with(("search_body", &package.name)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hovered = ui.rect_contains_pointer(row_rect);
+        let mut action_clicked = false;
+        let mut queue_clicked = false;
+        design::row(
+            ui,
+            ("search_row", update_key(package)),
+            SEARCH_ROW_HEIGHT,
+            64.0,
+            last,
+            |ui| {
+                design::app_icon_static(ui, package, 36.0);
+                let text_width = (ui.available_width() - SEARCH_ROW_ACTIONS - 12.0).max(1.0);
+                let (text_rect, response) = ui.allocate_exact_size(
+                    egui::vec2(text_width, SEARCH_ROW_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                response.on_hover_text(display_name(package));
+                let name = display_name(package);
+                let mut column = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("search_text", &package.name))
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::pos2(text_rect.left(), text_rect.center().y - 17.0),
+                            egui::vec2(text_width, 34.0),
+                        ))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                column.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                column.horizontal(|ui| {
+                    let name_width = (ui.available_width() - SEARCH_ROW_TAG).max(1.0);
+                    let galley = ui.painter().layout_job(row_text(
+                        name,
+                        design::font(design::TextRole::Headline),
+                        colors.text,
+                        17.0,
+                        1,
+                        name_width,
+                    ));
+                    let width = galley.size().x;
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());
+                    ui.painter().galley(
+                        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+                        galley,
+                        colors.text,
+                    );
+                    match &package.source {
+                        Source::Aur => {
+                            design::tag(ui, s.aur_label, design::Notice::Warning)
+                                .on_hover_text(s.aur_community_desc);
+                        }
+                        Source::Official(repo) => {
+                            design::neutral_tag(ui, repo);
+                        }
+                        Source::Local => {
+                            design::neutral_tag(ui, s.source_external);
+                        }
+                    }
+                });
+                column.add(
+                    egui::Label::new(
+                        RichText::new(tagline(package))
+                            .font(design::font(design::TextRole::Callout))
+                            .color(colors.secondary),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+                let mut right = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("search_action", &package.name))
+                        .max_rect(ui.available_rect_before_wrap())
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                right.spacing_mut().item_spacing.x = 12.0;
+                if repositories.is_some() {
+                    let (rect, _) =
+                        right.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                    let openness = ui.ctx().animate_bool_responsive(
+                        ui.id().with(("search_disclosure", &package.name)),
+                        expanded,
+                    );
+                    design::chevron(
+                        right.painter(),
+                        rect.center(),
+                        16.0,
+                        openness,
+                        colors.secondary,
+                    );
+                }
+                if let Some(count) = repositories {
+                    right.label(
+                        design::text(
+                            design::TextRole::Callout,
+                            format!("{count} {}", s.repo_available_many),
+                        )
+                        .color(colors.secondary),
+                    );
+                } else {
+                    action_clicked = design::Button::new(label)
+                        .small()
+                        .enabled(op.as_ref().is_none_or(|op| self.allowed(op)))
+                        .show(&mut right)
+                        .clicked();
+                    right.add(
+                        egui::Label::new(
+                            design::text(design::TextRole::Mono, package.version.clone())
+                                .color(colors.secondary),
+                        )
+                        .selectable(false),
+                    );
+                }
+                if queued || hovered {
+                    queue_clicked = design::small_pill(
+                        &mut right,
+                        if queued { "✓" } else { "+" },
+                        !self.running,
+                        queued,
+                    )
+                    .on_hover_text(if queued { s.in_queue } else { s.add_to_queue })
+                    .clicked();
+                }
+            },
+        );
+        if action_clicked {
+            if let Some(op) = op {
+                self.ask(op);
+            } else {
+                self.open_package(package.clone());
+            }
+        } else if queue_clicked {
+            self.toggle_queue(package);
+        }
+        body.clicked() && !action_clicked && !queue_clicked
+    }
+    /// Grupo de um aplicativo com mais de um repositório, mantendo a mesma
+    /// animação de expansão da lista de pacotes.
+    fn search_result_group(&mut self, ui: &mut egui::Ui, packages: &[Package], last: bool) {
+        let package = &packages[0];
+        let id = ui.id().with(("search_repository_expansion", &package.name));
+        let expanded = self.expanded_packages.contains(&package.name);
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            expanded,
+        );
+        let clicked = self.search_result_row(ui, package, last && !expanded, Some(packages.len()));
+        state.set_open(expanded);
+        state.show_body_unindented(ui, |ui| {
+            for (position, package) in packages.iter().enumerate() {
+                let option_last = last && position + 1 == packages.len();
+                ui.indent(("search_repository_option", update_key(package)), |ui| {
+                    if self.search_result_row(ui, package, option_last, None) {
+                        self.open_package(package.clone());
+                    }
+                });
+            }
+        });
+        if clicked {
+            if expanded {
+                self.expanded_packages.remove(&package.name);
+            } else {
+                self.expanded_packages.insert(package.name.clone());
+            }
+            ui.ctx().request_repaint();
+        }
+    }
     fn worker(&self, task: impl FnOnce() -> Message + Send + 'static) {
         let tx = self.sender.clone();
         let ctx = self.ctx.clone();
@@ -1326,6 +1960,33 @@ impl Store {
             let _ = tx.send(task());
             ctx.request_repaint();
         });
+    }
+    /// Recarrega os dados da página atual, sem sair dela (Ctrl+R).
+    fn reload_current(&mut self) {
+        match self.tab {
+            Tab::Explore => {
+                if self.query.trim().is_empty() {
+                    self.refresh();
+                } else {
+                    self.search();
+                }
+            }
+            Tab::Categories => {
+                if self.demo {
+                    return;
+                }
+                self.catalog_loading = true;
+                let prefer_pt = self.lang.is_pt();
+                self.worker(move || Message::Catalog(catalog::load_for_lang(prefer_pt)));
+            }
+            Tab::Installed => self.refresh(),
+            Tab::Updates => self.refresh_updates(),
+            Tab::News => self.refresh_news(),
+            Tab::Maintenance => {
+                self.maintenance = None;
+                self.load_maintenance();
+            }
+        }
     }
     fn refresh(&mut self) {
         if self.demo {
@@ -1429,7 +2090,8 @@ impl Store {
         {
             self.query.clear();
         }
-        self.news_open.insert(link.to_owned());
+        self.news_selected = Some(link.to_owned());
+        self.news_reading = true;
         self.news_scroll_to = Some(link.to_owned());
         self.mark_news_read([link.to_owned()]);
     }
@@ -1696,9 +2358,21 @@ impl Store {
         let config = self.config.clone();
         self.worker(move || Message::Operation(backend::execute_with_config(&operation, &config)));
     }
+    /// Posição dos controles do popover de ajustes: o tema e o idioma em uso
+    /// nesta execução, inclusive quando `--theme` ou `--lang` os trocaram.
+    fn settings_switches(&self) -> (usize, usize) {
+        let theme = match self.config.theme {
+            config::ThemeSetting::Light => 0,
+            config::ThemeSetting::Dark => 1,
+            config::ThemeSetting::System => 2,
+        };
+        (theme, usize::from(self.lang.is_pt()))
+    }
     /// Secondary preferences live behind a click, never always visible.
     fn preferences_menu(&mut self, button: &egui::Response) {
         let s = self.s();
+        let ctx = button.ctx.clone();
+        let colors = design::palette(&ctx);
         let terminals = self
             .capabilities
             .as_ref()
@@ -1711,78 +2385,148 @@ impl Store {
             .unwrap_or_default();
         let terminal = self.config.terminal.clone();
         let helper = self.config.aur_helper.clone();
-        let theme = self.config.theme;
-        let language = self.config.language;
+        let mut theme = self.config.theme;
+        let mut language = self.config.language;
+        let mut helper_choice = match &helper {
+            Some(name) => helpers
+                .iter()
+                .position(|candidate| candidate == name)
+                .unwrap_or(0),
+            None => helpers.len(),
+        };
+        let mut theme_changed = false;
+        let mut language_changed = false;
+        let mut helper_changed = false;
+        let mut menu_terminal: Option<Option<String>> = None;
         egui::Popup::menu(button)
             .align(egui::RectAlign::TOP_START)
-            .gap(6.0)
+            .gap(0.0)
+            .frame(egui::Frame::popup(&ctx.style_of(ctx.theme())).inner_margin(egui::Margin::ZERO))
             .show(|ui| {
-                ui.set_width(MENU_WIDTH);
-                egui::ScrollArea::vertical()
-                    .max_height(MENU_HEIGHT)
-                    .show(ui, |ui| {
-                        ui.set_width(MENU_WIDTH - 12.0);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        menu_section(ui, s.pref_theme, false);
-                        for (label, value) in [
-                            (s.theme_light, config::ThemeSetting::Light),
-                            (s.theme_dark, config::ThemeSetting::Dark),
-                            (s.theme_system, config::ThemeSetting::System),
-                        ] {
-                            if design::menu_item(ui, label, theme == value).clicked() {
-                                self.set_theme(value);
-                                ui.close();
-                            }
+                ui.set_width(300.0);
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                // O popover do protótipo tem 300 px e 8 px de recuo vertical,
+                // sem margem extra da moldura de menu.
+                ui.add_space(8.0);
+                let (title, _) =
+                    ui.allocate_exact_size(egui::vec2(300.0, 29.0), egui::Sense::hover());
+                ui.painter().text(
+                    egui::pos2(title.left() + 12.0, title.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    s.nav_settings,
+                    design::semibold_font(design::TextRole::Headline.size()),
+                    colors.text,
+                );
+                let (mut theme_index, mut language_index) = self.settings_switches();
+                let theme_labels = [s.theme_light, s.theme_dark, s.theme_auto];
+                settings_field(ui, s.pref_appearance, |ui| {
+                    if design::segmented_control_width(
+                        ui,
+                        "settings_theme",
+                        &theme_labels,
+                        &mut theme_index,
+                        168.0,
+                    )
+                    .changed()
+                    {
+                        theme = match theme_index {
+                            0 => config::ThemeSetting::Light,
+                            1 => config::ThemeSetting::Dark,
+                            _ => config::ThemeSetting::System,
+                        };
+                        theme_changed = true;
+                    }
+                });
+                let language_labels = [s.lang_en_short, s.lang_pt_short];
+                settings_field(ui, s.pref_language, |ui| {
+                    if design::segmented_control_width(
+                        ui,
+                        "settings_language",
+                        &language_labels,
+                        &mut language_index,
+                        168.0,
+                    )
+                    .changed()
+                    {
+                        language = if language_index == 0 {
+                            LangPreference::En
+                        } else {
+                            LangPreference::PtBr
+                        };
+                        language_changed = true;
+                    }
+                });
+                if helpers.len() > 1 {
+                    let mut labels: Vec<&str> =
+                        helpers.iter().map(String::as_str).take(2).collect();
+                    labels.push(s.theme_auto);
+                    let auto_index = labels.len() - 1;
+                    if helper_choice >= auto_index {
+                        helper_choice = auto_index;
+                    }
+                    settings_field(ui, s.pref_aur_helper, |ui| {
+                        if design::segmented_control_width(
+                            ui,
+                            "settings_helper",
+                            &labels,
+                            &mut helper_choice,
+                            168.0,
+                        )
+                        .changed()
+                        {
+                            helper_changed = true;
                         }
-                        menu_section(ui, s.pref_language, true);
-                        for (label, value) in [
-                            (s.lang_system, LangPreference::System),
-                            (s.lang_pt, LangPreference::PtBr),
-                            (s.lang_en, LangPreference::En),
-                        ] {
-                            if design::menu_item(ui, label, language == value).clicked() {
-                                let persist = !self.demo;
-                                self.apply_language(value, persist);
-                                ui.close();
-                            }
-                        }
-                        menu_section(ui, s.pref_terminal, true);
-                        if design::menu_item(ui, s.pref_auto, terminal.is_none()).clicked() {
-                            self.config.terminal = None;
-                            self.save_config();
-                            ui.close();
-                        }
-                        for name in &terminals {
-                            if design::menu_item(
-                                ui,
-                                name,
-                                terminal.as_deref() == Some(name.as_str()),
-                            )
-                            .clicked()
-                            {
-                                self.config.terminal = Some(name.clone());
-                                self.save_config();
-                                ui.close();
-                            }
-                        }
-                        menu_section(ui, s.pref_aur_helper, true);
-                        if design::menu_item(ui, s.pref_auto, helper.is_none()).clicked() {
-                            self.config.aur_helper = None;
-                            self.save_config();
-                            ui.close();
-                        }
-                        for name in &helpers {
-                            if design::menu_item(ui, name, helper.as_deref() == Some(name.as_str()))
-                                .clicked()
-                            {
-                                self.config.aur_helper = Some(name.clone());
-                                self.save_config();
-                                ui.close();
-                            }
-                        }
-                        ui.add_space(2.0);
                     });
+                } else {
+                    settings_field(ui, s.pref_aur_helper, |ui| {
+                        ui.label(
+                            RichText::new(helper.as_deref().unwrap_or(s.pref_auto))
+                                .size(design::TextRole::Body.size())
+                                .color(colors.secondary),
+                        );
+                    });
+                }
+                let value = terminal.as_deref().unwrap_or(s.pref_auto);
+                let row = settings_menu_row(ui, s.pref_terminal, value);
+                egui::Popup::menu(&row)
+                    .align(egui::RectAlign::RIGHT_START)
+                    .gap(6.0)
+                    .show(|ui| {
+                        ui.set_width(160.0);
+                        for (label, choice) in std::iter::once((s.pref_auto, None)).chain(
+                            terminals
+                                .iter()
+                                .map(|name| (name.as_str(), Some(name.clone()))),
+                        ) {
+                            if design::menu_item(ui, label, terminal == choice).clicked() {
+                                menu_terminal = Some(choice);
+                                ui.close();
+                            }
+                        }
+                    });
+                ui.add_space(8.0);
             });
+        if theme_changed {
+            let persist = !self.demo;
+            self.apply_theme(theme, persist);
+        }
+        if language_changed {
+            let persist = !self.demo;
+            self.apply_language(language, persist);
+        }
+        if helper_changed {
+            let auto = helpers.len().min(2);
+            self.config.aur_helper = if helper_choice >= auto {
+                None
+            } else {
+                helpers.get(helper_choice).cloned()
+            };
+            self.save_config();
+        }
+        if let Some(choice) = menu_terminal {
+            self.config.terminal = choice;
+            self.save_config();
+        }
     }
     /// Compact notice on the Updates page, shown only while something is unread.
     fn news_notice(&mut self, ui: &mut egui::Ui) {
@@ -1805,60 +2549,66 @@ impl Store {
         }
         let mut open = false;
         let mut mark_read = false;
+        let read_width = design::Button::new(s.news_read)
+            .small()
+            .kind(design::ButtonKind::Neutral)
+            .width(ui);
+        // A faixa é um grupo laranja suave com uma linha de 56 px.
         egui::Frame::new()
-            .fill(colors.card)
+            .fill(colors.orange_soft)
             .corner_radius(12)
-            .inner_margin(egui::Margin::symmetric(14, 12))
+            .inner_margin(egui::Margin::ZERO)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 36.0),
-                    egui::Sense::hover(),
-                );
-                let cluster = 108.0;
-                let mut left = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            rect.min,
-                            egui::vec2((rect.width() - cluster).max(0.0), rect.height()),
-                        ))
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                left.spacing_mut().item_spacing.x = 12.0;
-                design::icon_tile(&mut left, design::NavIcon::News, design::Tint::Blue, 32.0);
-                left.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.add(
-                        egui::Label::new(design::heading(&newest.title, 13.5))
-                            .truncate()
-                            .selectable(false),
+                design::row(ui, "news_notice", 56.0, 14.0, true, |ui| {
+                    design::icon_tile(ui, design::NavIcon::News, design::Tint::Orange, 28.0);
+                    let trailing = read_width + 8.0 + 24.0;
+                    let text_width = (ui.available_width() - trailing - 12.0).max(80.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(text_width, 34.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add(
+                                egui::Label::new(design::headline(&newest.title, 13.0))
+                                    .truncate()
+                                    .selectable(false),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&meta)
+                                            .size(design::TextRole::Callout.size())
+                                            .color(colors.secondary),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                                if intervention {
+                                    design::tag(
+                                        ui,
+                                        s.news_intervention_tag,
+                                        design::Notice::Warning,
+                                    );
+                                }
+                            });
+                        },
                     );
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&meta).size(12.0).color(colors.secondary),
-                            )
-                            .truncate()
-                            .selectable(false),
-                        );
-                        if intervention {
-                            design::tag(ui, s.news_intervention_tag, design::Notice::Warning);
-                        }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        mark_read =
+                            design::small_icon_button(ui, design::NavIcon::Close, s.news_mark_read)
+                                .clicked();
+                        open = design::Button::new(s.news_read)
+                            .small()
+                            .kind(design::ButtonKind::Neutral)
+                            .show(ui)
+                            .clicked();
                     });
                 });
-                let mut right = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(rect)
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                right.spacing_mut().item_spacing.x = 8.0;
-                mark_read =
-                    design::icon_button(&mut right, design::NavIcon::Close, s.news_mark_read)
-                        .clicked();
-                open = design::small_pill(&mut right, s.news_read, true, false).clicked();
             });
-        ui.add_space(18.0);
+        ui.add_space(24.0);
         if mark_read {
             self.mark_all_news_read();
         }
@@ -1866,68 +2616,240 @@ impl Store {
             self.open_news(&newest.link);
         }
     }
-    /// News page: one expandable card per item with the full article inside.
+    /// Seleção da página de Notícias: a notícia escolhida pelo usuário, se a
+    /// lista ainda a mostra, senão a mais recente ainda não lida e, por fim,
+    /// a mais recente.
+    fn news_selection(&self, items: &[news::NewsItem]) -> Option<String> {
+        self.news_selected
+            .as_ref()
+            .filter(|link| items.iter().any(|item| &item.link == *link))
+            .cloned()
+            .or_else(|| {
+                items
+                    .iter()
+                    .find(|item| self.news_is_unread(item))
+                    .or_else(|| items.first())
+                    .map(|item| item.link.clone())
+            })
+    }
+    /// Seleciona uma notícia, marca como lida e traz a linha para a vista.
+    fn select_news(&mut self, item: &news::NewsItem) {
+        let unread = self.news_is_unread(item);
+        self.news_selected = Some(item.link.clone());
+        self.news_reading = true;
+        self.news_scroll_to = Some(item.link.clone());
+        if unread {
+            self.mark_news_read([item.link.clone()]);
+        }
+    }
+    /// Página de Notícias: lista à esquerda e artigo à direita, cada coluna com
+    /// rolagem própria. Em janelas estreitas uma coluna substitui a outra.
     fn news_page(&mut self, ui: &mut egui::Ui) {
-        let s = self.s();
-        let unread = self.unread_news().len();
-        let loading = self.news_loading;
-        let subtitle = if loading && self.news.items.is_empty() {
-            s.loading.to_owned()
-        } else if unread > 0 {
-            format!(
-                "{} · {}",
-                s.subtitle_news,
-                self.lang
-                    .plural(unread, s.news_unread_one, s.news_unread_many)
-            )
-        } else {
-            s.subtitle_news.to_owned()
-        };
-        page_header(ui, s.title_news, &subtitle, |ui| {
-            if design::pill_tone(ui, s.reload, !loading, design::Tone::Secondary, 0.0).clicked() {
-                self.refresh_news();
-            }
-            if design::pill_tone(
-                ui,
-                s.news_mark_all_read,
-                unread > 0,
-                design::Tone::Secondary,
-                0.0,
-            )
-            .clicked()
-            {
-                self.mark_all_news_read();
-            }
-        });
-        if let Some(error) = &self.error {
-            design::callout(ui, design::Notice::Error, error);
-            ui.add_space(10.0);
-        }
-        if let Some(warning) = &self.news.warning {
-            design::callout(ui, design::Notice::Warning, warning);
-            ui.add_space(10.0);
-        }
+        let colors = design::palette(ui.ctx());
+        // A página ocupa a coluna de conteúdo inteira, sem o recuo de 32 px e
+        // sem a margem de 28 px no topo que as outras telas usam.
+        let content = ui.max_rect();
+        let page = egui::Rect::from_min_max(
+            egui::pos2(content.left() - 32.0, content.top() - 28.0),
+            egui::pos2(content.right() + 32.0, content.bottom() + 32.0),
+        );
+        let mut root = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("news_page")
+                .max_rect(page)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let ui = &mut root;
+        let today = i18n::today_utc();
         let query = self.query.trim().to_lowercase();
         let mut items: Vec<news::NewsItem> = self.news.items.clone();
         items.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
         if !query.is_empty() {
             items.retain(|item| news_matches(item, &query));
         }
+        let mut selected = self.news_selection(&items);
+        // As setas mudam a seleção enquanto o foco está na lista.
+        let focused = ui.ctx().memory(|memory| memory.focused());
+        let list_focused =
+            focused.is_some_and(|id| items.iter().any(|item| news_row_id(&item.link) == id));
+        if list_focused
+            && let Some(index) = selected
+                .as_ref()
+                .and_then(|link| items.iter().position(|item| &item.link == link))
+        {
+            let step = ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    1
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    -1
+                } else {
+                    0
+                }
+            });
+            if step != 0 {
+                let target = (index as isize + step).clamp(0, items.len() as isize - 1) as usize;
+                if target != index {
+                    let item = items[target].clone();
+                    self.select_news(&item);
+                    ui.ctx()
+                        .memory_mut(|memory| memory.request_focus(news_row_id(&item.link)));
+                    selected = Some(item.link);
+                }
+            }
+        }
+        let wide = page.width() >= NEWS_SPLIT_WIDTH;
+        let selected_item = selected
+            .as_ref()
+            .and_then(|link| items.iter().find(|item| &item.link == link))
+            .cloned();
+        // Em janela estreita o artigo ocupa a coluna no lugar da lista.
+        let reading = !wide && self.news_reading && selected_item.is_some();
+        if wide {
+            ui.painter().vline(
+                page.left() + NEWS_LIST_WIDTH,
+                page.y_range(),
+                egui::Stroke::new(1.0, colors.separator),
+            );
+        }
+        if wide || !reading {
+            let list = if wide {
+                egui::Rect::from_min_size(page.min, egui::vec2(NEWS_LIST_WIDTH, page.height()))
+            } else {
+                page
+            };
+            self.news_list(ui, list, &items, selected.as_deref(), today);
+        }
+        if let Some(item) = selected_item
+            && (wide || reading)
+        {
+            let pane = if wide {
+                egui::Rect::from_min_max(
+                    egui::pos2(page.left() + NEWS_LIST_WIDTH, page.top()),
+                    page.max,
+                )
+            } else {
+                page
+            };
+            self.news_article_pane(ui, pane, &item, wide);
+        }
+    }
+    /// Coluna da lista: cabeçalho com o título, a contagem e as duas ações,
+    /// depois os itens, que rolam dentro da própria coluna.
+    fn news_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        items: &[news::NewsItem],
+        selected: Option<&str>,
+        today: (i64, u32, u32),
+    ) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let unread = self.unread_news().len();
+        let loading = self.news_loading;
+        let mut column = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("news_list")
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let ui = &mut column;
+        let header = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 24.0, rect.top() + 28.0),
+            egui::vec2((rect.width() - 40.0).max(0.0), 52.0),
+        );
+        // O título grande cabe na coluna até a caixa das ações; um título
+        // longo, como "Notícias do Arch", quebra em duas linhas e empurra a
+        // lista, em vez de passar por baixo dos ícones.
+        let title = news_galley(
+            ui,
+            s.nav_news,
+            design::bold_font(design::TextRole::LargeTitle.size()),
+            colors.text,
+            (header.width() - 68.0).max(80.0),
+            32.0,
+            2,
+        );
+        let title_height = title.size().y.max(32.0);
+        ui.painter()
+            .galley(egui::pos2(header.left(), header.top()), title, colors.text);
+        let subtitle = if loading && self.news.items.is_empty() {
+            s.loading.to_owned()
+        } else if unread > 0 {
+            self.lang
+                .plural(unread, s.news_unread_one, s.news_unread_many)
+        } else {
+            s.news_all_read.to_owned()
+        };
+        paint_text_line(
+            ui.painter(),
+            &subtitle,
+            design::font(design::TextRole::Body),
+            colors.secondary,
+            header.left(),
+            header.top() + title_height + 2.0,
+            18.0,
+        );
+        // As duas ações ficam na caixa de 32 px alinhada ao topo do título.
+        let mut actions = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("news_actions")
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(header.right() - 60.0, header.top()),
+                    egui::pos2(header.right(), header.top() + 32.0),
+                ))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        actions.spacing_mut().item_spacing.x = 4.0;
+        if design::icon_button(
+            &mut actions,
+            design::NavIcon::Updates,
+            s.news_reload_tooltip,
+        )
+        .clicked()
+        {
+            self.refresh_news();
+        }
+        if design::icon_button(&mut actions, design::NavIcon::Check, s.news_mark_all_read).clicked()
+        {
+            self.mark_all_news_read();
+        }
+        let mut list = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("news_items")
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(
+                        rect.left() + 10.0,
+                        header.top() + title_height + 2.0 + 18.0 + 16.0,
+                    ),
+                    egui::pos2(rect.right() - 10.0, rect.bottom()),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        // Avisos do feed ficam no alto da coluna, sem sair da lista.
+        if let Some(error) = &self.error {
+            design::callout(&mut list, design::Notice::Error, error);
+            list.add_space(10.0);
+        }
+        if let Some(warning) = &self.news.warning {
+            design::callout(&mut list, design::Notice::Warning, warning);
+            list.add_space(10.0);
+        }
         if items.is_empty() {
             if loading {
-                centered_loader(ui);
+                centered_loader(&mut list);
             } else if let Some(error) = &self.news_error {
-                design::empty_state(ui, design::NavIcon::News, s.news_error_title, error);
+                design::empty_state(&mut list, design::NavIcon::News, s.news_error_title, error);
             } else if !self.news.items.is_empty() {
                 design::empty_state(
-                    ui,
+                    &mut list,
                     design::NavIcon::Search,
                     s.empty_filter_title,
                     s.empty_filter_body,
                 );
             } else {
                 design::empty_state(
-                    ui,
+                    &mut list,
                     design::NavIcon::News,
                     s.news_empty_title,
                     s.news_empty_body,
@@ -1936,137 +2858,240 @@ impl Store {
             self.news_scroll_to = None;
             return;
         }
-        let today = i18n::today_utc();
         egui::ScrollArea::vertical()
-            .id_salt("news")
+            .id_salt("news_list_scroll")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                for item in &items {
-                    self.news_item_card(ui, item, today);
+            .show(&mut list, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (index, item) in items.iter().enumerate() {
+                    let is_selected = selected == Some(item.link.as_str());
+                    // O protótipo só separa itens que têm um vizinho depois e
+                    // que não são o primeiro nem o selecionado.
+                    let separator = !is_selected && index > 0 && index + 1 < items.len();
+                    let response = self.news_list_item(ui, item, is_selected, separator, today);
+                    if self.news_scroll_to.as_deref() == Some(item.link.as_str()) {
+                        response.scroll_to_me(Some(egui::Align::TOP));
+                        self.news_scroll_to = None;
+                    }
+                    if response.clicked() {
+                        self.select_news(item);
+                    }
                 }
                 ui.add_space(24.0);
             });
-        // A scroll request is one-shot: drop it when its card was not drawn.
+        // Um pedido de rolagem vive um frame: some quando a linha não foi
+        // desenhada, por exemplo quando o filtro a esconde.
         self.news_scroll_to = None;
     }
-    /// One news card, expanded while its link is in `news_open`. Returns the
-    /// header response so callers can measure and scroll to the card.
-    fn news_item_card(
-        &mut self,
+    /// Um item da lista: fundo do item selecionado, ponto de não lida, título em
+    /// até três linhas e a data com a etiqueta de intervenção.
+    fn news_list_item(
+        &self,
         ui: &mut egui::Ui,
         item: &news::NewsItem,
+        selected: bool,
+        separator: bool,
         today: (i64, u32, u32),
     ) -> egui::Response {
         let s = self.s();
         let colors = design::palette(ui.ctx());
-        let id = egui::Id::new(("news_item", item.link.as_str()));
-        let open = self.news_open.contains(&item.link);
         let unread = self.news_is_unread(item);
         let intervention = news::mentions_intervention(&item.title);
-        let meta = news_meta_label(self.lang, item.timestamp, today);
-        let mut open_url: Option<String> = None;
-        let card = design::disclosure_card(
+        let date = short_date_label(self.lang, item.timestamp, today);
+        let text_color = if selected {
+            Color32::WHITE
+        } else {
+            colors.text
+        };
+        let text_left = 24.0;
+        let text_width = (ui.available_width() - text_left - 12.0).max(40.0);
+        let title = news_galley(
             ui,
-            id,
             &item.title,
-            open,
-            true,
-            |ui| {
-                // O cabeçalho centraliza o bloco inteiro na linha: medir o bloco
-                // evita que o conteúdo desça a partir do meio da linha.
-                let width = ui.available_width();
-                let content = (width - NEWS_DOT_COLUMN).max(0.0);
-                let title = ui.painter().layout(
-                    item.title.clone(),
-                    design::bold_font(NEWS_TITLE_SIZE),
-                    colors.text,
-                    content,
-                );
-                let first_line = title.rows.first().map_or(0.0, |row| row.rect().height());
-                let title_height = title.size().y;
-                let block = title_height + 3.0 + NEWS_META_HEIGHT;
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(width, block), egui::Sense::hover());
-                let mut dot = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            rect.min,
-                            egui::vec2(10.0, first_line),
-                        ))
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                design::unread_dot(&mut dot, unread);
-                let text_left = rect.left() + NEWS_DOT_COLUMN;
-                ui.painter()
-                    .galley(egui::pos2(text_left, rect.top()), title, colors.text);
-                let mut meta_row = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            egui::pos2(text_left, rect.top() + title_height + 3.0),
-                            egui::vec2(content, NEWS_META_HEIGHT),
-                        ))
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                meta_row.spacing_mut().item_spacing.x = 6.0;
-                meta_row.add(
-                    egui::Label::new(RichText::new(&meta).size(12.0).color(colors.secondary))
-                        .selectable(false),
-                );
-                if intervention {
-                    design::tag(
-                        &mut meta_row,
-                        s.news_intervention_tag,
-                        design::Notice::Warning,
-                    );
-                }
-                if item.is_new {
-                    design::tag(&mut meta_row, s.arch_news_new_badge, design::Notice::Info)
-                        .on_hover_text(s.news_new_tooltip);
-                }
-            },
-            |ui| {
-                // O artigo começa na mesma coluna do título, depois do ponto.
-                let left = ui.cursor().left() + NEWS_DOT_COLUMN;
-                let top = ui.cursor().top();
-                let width = (ui.available_width() - NEWS_DOT_COLUMN).clamp(0.0, NEWS_READING_WIDTH);
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            egui::pos2(left, top),
-                            egui::vec2(width, 0.0),
-                        ))
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                    |ui| {
-                        news_article(ui, item, s, &mut open_url);
-                        ui.add_space(12.0);
-                        if design::link_button(ui, s.news_open_site).clicked() {
-                            open_url = Some(item.link.clone());
-                        }
-                    },
-                );
-            },
+            design::font(design::TextRole::Headline),
+            text_color,
+            text_width,
+            NEWS_ITEM_LINE,
+            3,
         );
-        if card.toggled {
-            if open {
-                self.news_open.remove(&item.link);
-            } else {
-                self.news_open.insert(item.link.clone());
-                if unread {
-                    self.mark_news_read([item.link.clone()]);
-                }
+        let height = 10.0 + title.size().y + 4.0 + 16.0 + 10.0;
+        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+        let response = ui.interact(rect, news_row_id(&item.link), egui::Sense::click());
+        if selected {
+            ui.painter().rect_filled(rect, 10.0, colors.accent);
+        } else {
+            let hover = ui.ctx().animate_bool_with_time(
+                response.id.with("hover"),
+                response.hovered(),
+                0.12,
+            );
+            if hover > 0.0 {
+                ui.painter().rect_filled(
+                    rect,
+                    10.0,
+                    Color32::TRANSPARENT.lerp_to_gamma(colors.group_hover, hover),
+                );
             }
         }
-        if self.news_scroll_to.as_deref() == Some(item.link.as_str()) {
-            card.header.scroll_to_me(Some(egui::Align::TOP));
-            self.news_scroll_to = None;
+        if unread {
+            ui.painter().circle_filled(
+                egui::pos2(rect.left() + 12.5, rect.top() + 19.5),
+                3.5,
+                if selected {
+                    Color32::WHITE
+                } else {
+                    colors.accent
+                },
+            );
+        }
+        ui.painter().galley(
+            egui::pos2(rect.left() + text_left, rect.top() + 10.0),
+            title.clone(),
+            text_color,
+        );
+        let mut meta = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("news_meta", item.link.as_str()))
+                .max_rect(egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + text_left, rect.top() + 14.0 + title.size().y),
+                    egui::vec2(text_width, 16.0),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        meta.spacing_mut().item_spacing.x = 6.0;
+        let date_color = if selected {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 204)
+        } else {
+            colors.secondary
+        };
+        meta.add(
+            egui::Label::new(RichText::new(&date).size(12.0).color(date_color)).selectable(false),
+        );
+        if intervention {
+            if selected {
+                design::tag_custom(
+                    &mut meta,
+                    s.news_intervention_tag,
+                    Color32::WHITE,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 56),
+                );
+            } else {
+                design::tag(&mut meta, s.news_intervention_tag, design::Notice::Warning);
+            }
+        }
+        if separator {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 24.0, rect.bottom()),
+                    egui::pos2(rect.right() - 12.0, rect.bottom() + 1.0),
+                ),
+                0.0,
+                colors.separator,
+            );
+        }
+        response
+    }
+    /// Coluna do artigo: data, título, corpo e a ação de abrir a notícia no
+    /// navegador, com rolagem própria.
+    fn news_article_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        item: &news::NewsItem,
+        wide: bool,
+    ) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let today = i18n::today_utc();
+        let meta = news_meta_label(self.lang, item.timestamp, today);
+        let intervention = news::mentions_intervention(&item.title);
+        let mut open_url: Option<String> = None;
+        let mut back = false;
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("news_article")
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt(("news_article_scroll", item.link.as_str()))
+            .auto_shrink([false, false])
+            .show(&mut pane, |ui| {
+                if !wide {
+                    // Numa janela estreita o artigo volta para a lista.
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        back = design::back_button_labeled(ui, s.nav_news).clicked();
+                    });
+                }
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 32,
+                        right: 32,
+                        top: 28,
+                        bottom: 32,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(NEWS_READING_WIDTH.min(ui.available_width()));
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        // A faixa de metadados tem a altura fixa de 16 px da
+                        // etiqueta, para o título começar sempre no mesmo ponto.
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 16.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if intervention {
+                                    design::tag(
+                                        ui,
+                                        s.news_intervention_tag,
+                                        design::Notice::Warning,
+                                    );
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&meta).size(12.0).color(colors.secondary),
+                                    )
+                                    .selectable(false),
+                                );
+                            },
+                        );
+                        ui.add_space(8.0);
+                        let wrap = NEWS_READING_WIDTH.min(ui.available_width());
+                        let title = news_galley(
+                            ui,
+                            &item.title,
+                            design::bold_font(22.0),
+                            colors.text,
+                            wrap,
+                            NEWS_TITLE_LINE,
+                            usize::MAX,
+                        );
+                        let (rect, _) = ui.allocate_exact_size(title.size(), egui::Sense::hover());
+                        ui.painter().galley(rect.min, title, colors.text);
+                        ui.add_space(16.0);
+                        news_article(ui, item, s, &mut open_url);
+                        ui.add_space(24.0);
+                        if design::Button::new(s.news_open_site)
+                            .kind(design::ButtonKind::Neutral)
+                            .icon(design::NavIcon::ExternalLink)
+                            .show(ui)
+                            .clicked()
+                        {
+                            open_url = Some(item.link.clone());
+                        }
+                    });
+            });
+        if back {
+            self.news_reading = false;
         }
         if let Some(url) = open_url {
             self.open_link(&url);
         }
-        card.header
     }
-    /// Quatro cartões que abrem: órfãos, cache, `.pacnew` e histórico.
+    /// Resumo do espaço recuperável e as quatro seções que abrem: órfãos,
+    /// cache, `.pacnew` e histórico.
     fn maintenance_page(&mut self, ui: &mut egui::Ui) {
         let s = self.s();
         let lang = self.lang;
@@ -2089,7 +3114,10 @@ impl Store {
         };
         let mut reload = false;
         page_header(ui, s.title_maintenance, &subtitle, |ui| {
-            if design::pill_tone(ui, s.reload, !loading, design::Tone::Secondary, 0.0).clicked() {
+            // A seta circular das atualizações é o mesmo glifo de recarregar.
+            if design::bordered_icon_button(ui, design::NavIcon::Updates, s.reload_tooltip)
+                .clicked()
+            {
                 reload = true;
             }
         });
@@ -2107,7 +3135,7 @@ impl Store {
                     .id_salt("maintenance")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 10.0;
+                        ui.spacing_mut().item_spacing.y = MAINTENANCE_GROUP_GAP;
                         for (id, icon, tint, title, section_subtitle) in [
                             (
                                 "orphans",
@@ -2138,7 +3166,7 @@ impl Store {
                                 s.maint_history_subtitle,
                             ),
                         ] {
-                            design::disclosure_card(
+                            maintenance_section(
                                 ui,
                                 egui::Id::new(("maintenance", id)),
                                 title,
@@ -2152,6 +3180,7 @@ impl Store {
                                         title,
                                         section_subtitle,
                                         design::Status::Loading(s.maint_checking),
+                                        false,
                                     );
                                 },
                                 |_| {},
@@ -2166,11 +3195,8 @@ impl Store {
         let pacnew = &report.pacnew_files;
         let history = &report.history;
         let cache_bytes = cache_total(cache);
-        let orphans_summary = format!(
-            "{} · {}",
-            lang.plural(orphans.len(), s.package_one, s.package_many),
-            maintenance::format_bytes(maintenance::orphans_total(orphans)),
-        );
+        let orphans_size = maintenance::orphans_total(orphans);
+        let orphans_summary = lang.plural(orphans.len(), s.package_one, s.package_many);
         let pacnew_summary = lang.plural(pacnew.len(), s.file_one, s.file_many);
         let cache_summary = maintenance::format_bytes(cache_bytes);
         let history_summary = match history.first() {
@@ -2187,12 +3213,12 @@ impl Store {
             .id_salt("maintenance")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.spacing_mut().item_spacing.y = MAINTENANCE_GROUP_GAP;
                 if !report.warnings.is_empty() {
                     design::callout_with(ui, design::Notice::Warning, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.add(
-                            egui::Label::new(design::heading(s.maint_warnings_title, 12.5))
+                            egui::Label::new(design::headline(s.maint_warnings_title, 12.5))
                                 .selectable(false),
                         );
                         for warning in &report.warnings {
@@ -2204,14 +3230,12 @@ impl Store {
                         }
                     });
                 }
+                reclaim_card(ui, [cache.pacman_bytes, cache.aur_bytes, orphans_size], s);
+                // A folga entre o resumo e a primeira seção é de 20 px.
+                ui.add_space(8.0);
                 let orphans_open = self.maintenance_open.contains("orphans");
                 let orphans_expandable = !orphans.is_empty();
-                let orphans_status = if orphans_expandable {
-                    design::Status::Attention(&orphans_summary)
-                } else {
-                    design::Status::Success(s.maint_none)
-                };
-                let card = design::disclosure_card(
+                let card = maintenance_section(
                     ui,
                     egui::Id::new(("maintenance", "orphans")),
                     s.maint_orphans_title,
@@ -2224,7 +3248,12 @@ impl Store {
                             design::Tint::Orange,
                             s.maint_orphans_title,
                             s.maint_orphans_subtitle,
-                            orphans_status,
+                            if orphans_expandable {
+                                design::Status::Attention(&orphans_summary)
+                            } else {
+                                design::Status::Success(s.maint_none)
+                            },
+                            orphans_expandable,
                         );
                     },
                     |ui| self.orphans_body(ui, orphans, &mut operation),
@@ -2233,12 +3262,7 @@ impl Store {
                     self.toggle_maintenance_section("orphans");
                 }
                 let cache_open = self.maintenance_open.contains("cache");
-                let cache_status = if cache_bytes > 0 {
-                    design::Status::Text(&cache_summary)
-                } else {
-                    design::Status::Success(s.maint_cache_empty)
-                };
-                let card = design::disclosure_card(
+                let card = maintenance_section(
                     ui,
                     egui::Id::new(("maintenance", "cache")),
                     s.maint_cache_title,
@@ -2251,7 +3275,12 @@ impl Store {
                             design::Tint::Blue,
                             s.maint_cache_title,
                             s.maint_cache_subtitle,
-                            cache_status,
+                            if cache_bytes > 0 {
+                                design::Status::Text(&cache_summary)
+                            } else {
+                                design::Status::Success(s.maint_cache_empty)
+                            },
+                            true,
                         );
                     },
                     |ui| self.cache_body(ui, cache, &mut operation),
@@ -2261,12 +3290,7 @@ impl Store {
                 }
                 let pacnew_open = self.maintenance_open.contains("pacnew");
                 let pacnew_expandable = !pacnew.is_empty();
-                let pacnew_status = if pacnew_expandable {
-                    design::Status::Attention(&pacnew_summary)
-                } else {
-                    design::Status::Success(s.maint_none)
-                };
-                let card = design::disclosure_card(
+                let card = maintenance_section(
                     ui,
                     egui::Id::new(("maintenance", "pacnew")),
                     s.maint_pacnew_title,
@@ -2279,7 +3303,12 @@ impl Store {
                             design::Tint::Indigo,
                             s.maint_pacnew_title,
                             s.maint_pacnew_subtitle,
-                            pacnew_status,
+                            if pacnew_expandable {
+                                design::Status::Attention(&pacnew_summary)
+                            } else {
+                                design::Status::Success(s.maint_none)
+                            },
+                            pacnew_expandable,
                         );
                     },
                     |ui| self.pacnew_body(ui, pacnew),
@@ -2289,7 +3318,7 @@ impl Store {
                 }
                 let history_open = self.maintenance_open.contains("history");
                 let history_expandable = !history.is_empty();
-                let card = design::disclosure_card(
+                let card = maintenance_section(
                     ui,
                     egui::Id::new(("maintenance", "history")),
                     s.maint_history_title,
@@ -2302,7 +3331,12 @@ impl Store {
                             design::Tint::Gray,
                             s.maint_history_title,
                             s.maint_history_subtitle,
-                            design::Status::Text(&history_summary),
+                            if history_expandable {
+                                design::Status::Text(&history_summary)
+                            } else {
+                                design::Status::Success(s.maint_history_none)
+                            },
+                            history_expandable,
                         );
                     },
                     |ui| self.history_body(ui, history),
@@ -2330,7 +3364,7 @@ impl Store {
         self.config.maintenance_open = ids.into_iter().map(str::to_owned).collect();
         self.save_config();
     }
-    /// Linhas dos órfãos, com o total que a remoção libera no rodapé.
+    /// Linhas dos órfãos e o comando que o aplicativo executa para removê-los.
     fn orphans_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -2338,88 +3372,115 @@ impl Store {
         operation: &mut Option<Operation>,
     ) {
         let s = self.s();
+        let lang = self.lang;
         let colors = design::palette(ui.ctx());
-        ui.spacing_mut().item_spacing.y = 0.0;
         for (index, orphan) in orphans.iter().enumerate() {
-            if index > 0 {
-                separator_line(ui, colors.separator, 0.0);
-            }
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(0, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add(
-                            egui::Label::new(RichText::new(&orphan.name).size(13.5).strong())
-                                .truncate()
-                                .selectable(false),
-                        );
-                        ui.add(
+            section_row(ui, MAINTENANCE_ROW_HEIGHT, index > 0, |row| {
+                let size = orphan.installed_size.clone();
+                let size_width = row
+                    .painter()
+                    .layout_no_wrap(
+                        size.clone(),
+                        design::font(design::TextRole::Callout),
+                        colors.secondary,
+                    )
+                    .size()
+                    .x;
+                let block_height = text_block_height(
+                    row,
+                    [
+                        (
+                            orphan.name.clone(),
+                            egui::FontId::monospace(12.0),
+                            colors.text,
+                        ),
+                        (
+                            orphan.description.clone(),
+                            design::font(design::TextRole::Caption),
+                            colors.secondary,
+                        ),
+                    ],
+                    1.0,
+                );
+                let text_width = (row.available_width() - size_width - 8.0).max(140.0);
+                text_block_cell(row, text_width, block_height, |cell| {
+                    cell.spacing_mut().item_spacing.y = 1.0;
+                    cell.horizontal(|cell| {
+                        cell.spacing_mut().item_spacing.x = 8.0;
+                        cell.add(
                             egui::Label::new(
-                                RichText::new(&orphan.version)
+                                RichText::new(&orphan.name)
+                                    .monospace()
                                     .size(12.0)
-                                    .color(colors.secondary),
+                                    .color(colors.text),
                             )
                             .truncate()
                             .selectable(false),
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&orphan.installed_size)
-                                        .size(12.5)
-                                        .color(colors.secondary),
-                                )
-                                .selectable(false),
-                            );
-                        });
+                        cell.add(
+                            egui::Label::new(
+                                RichText::new(&orphan.version)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(colors.tertiary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
                     });
-                    ui.add(
+                    cell.add(
                         egui::Label::new(
                             RichText::new(&orphan.description)
-                                .size(12.0)
+                                .size(11.0)
                                 .color(colors.secondary),
                         )
                         .truncate()
                         .selectable(false),
                     );
                 });
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    row.add(
+                        egui::Label::new(RichText::new(size).size(12.0).color(colors.secondary))
+                            .selectable(false),
+                    );
+                });
+            });
         }
-        separator_line(ui, colors.separator, 0.0);
-        ui.add_space(10.0);
         let names: Vec<String> = orphans.iter().map(|orphan| orphan.name.clone()).collect();
         let can_remove =
             !names.is_empty() && self.allowed(&Operation::RemoveOrphans(names.clone()));
-        let frees = s.maint_orphans_frees.replace(
-            "{size}",
-            &maintenance::format_bytes(maintenance::orphans_total(orphans)),
+        let command = orphan_remove_command(&names, &self.config);
+        let label = s.maint_orphans_remove_count.replace(
+            "{count}",
+            &lang.plural(names.len(), s.package_one, s.package_many),
         );
-        centered_row(ui, 28.0, |row| {
+        section_row(ui, MAINTENANCE_ROW_HEIGHT + 4.0, true, |row| {
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                if design::pill_tone(
-                    row,
-                    s.maint_orphans_remove,
-                    can_remove,
-                    design::Tone::Danger,
-                    0.0,
-                )
-                .clicked()
+                if design::Button::new(&label)
+                    .kind(design::ButtonKind::Destructive)
+                    .small()
+                    .enabled(can_remove)
+                    .show(row)
+                    .clicked()
                 {
                     *operation = Some(Operation::RemoveOrphans(names.clone()));
                 }
                 row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
                     row.add(
-                        egui::Label::new(RichText::new(frees).size(12.5).color(colors.secondary))
-                            .truncate()
-                            .selectable(false),
+                        egui::Label::new(
+                            RichText::new(&command)
+                                .monospace()
+                                .size(11.0)
+                                .color(colors.secondary),
+                        )
+                        .truncate()
+                        .selectable(false),
                     );
                 });
             });
         });
     }
-    /// Barra de capacidade, totais e as três limpezas possíveis do cache.
+    /// Totais do cache e as três limpezas possíveis, com as explicações.
     fn cache_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -2429,95 +3490,63 @@ impl Store {
         let s = self.s();
         let lang = self.lang;
         let colors = design::palette(ui.ctx());
-        let total = cache_total(cache);
-        let (bar, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-        ui.painter().rect_filled(bar, 4.0, colors.control);
-        let both = cache.pacman_bytes > 0 && cache.aur_bytes > 0;
-        let gap = if both { 2.0 } else { 0.0 };
-        let usable = (bar.width() - gap).max(0.0);
-        let pacman_width = if total > 0 {
-            (usable * cache.pacman_bytes as f32 / total as f32).round()
-        } else {
-            0.0
-        };
-        if cache.pacman_bytes > 0 {
-            let rect =
-                egui::Rect::from_min_size(bar.min, egui::vec2(pacman_width.max(2.0), bar.height()));
-            ui.painter().rect_filled(rect, 4.0, colors.blue);
-        }
-        if cache.aur_bytes > 0 {
-            let left = bar.left() + pacman_width + gap;
-            if bar.right() - left >= 2.0 {
-                let rect =
-                    egui::Rect::from_min_max(egui::pos2(left, bar.top()), bar.right_bottom());
-                ui.painter().rect_filled(rect, 4.0, colors.orange);
-            }
-        }
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for (label, bytes, files, dot) in [
-            (
-                s.maint_cache_pacman,
-                cache.pacman_bytes,
-                cache.pacman_files,
-                colors.blue,
-            ),
-            (
-                s.maint_cache_aur,
-                cache.aur_bytes,
-                cache.aur_files,
-                colors.orange,
-            ),
-        ] {
-            centered_row(ui, 22.0, |row| {
-                row.spacing_mut().item_spacing.x = 8.0;
-                let (rect, _) =
-                    row.allocate_exact_size(egui::vec2(7.0, 14.0), egui::Sense::hover());
-                row.painter().circle_filled(rect.center(), 3.5, dot);
-                row.add(egui::Label::new(RichText::new(label).size(13.0)).selectable(false));
-                row.add(
-                    egui::Label::new(
-                        RichText::new(lang.plural(files, s.file_one, s.file_many))
-                            .size(12.0)
-                            .color(colors.secondary),
+        for (index, (label, bytes, files)) in [
+            (s.maint_cache_pacman, cache.pacman_bytes, cache.pacman_files),
+            (s.maint_cache_aur, cache.aur_bytes, cache.aur_files),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            section_row(ui, MAINTENANCE_ROW_HEIGHT, index > 0, |row| {
+                let size = maintenance::format_bytes(bytes);
+                let files = lang.plural(files, s.file_one, s.file_many);
+                let size_width = row
+                    .painter()
+                    .layout_no_wrap(
+                        size.clone(),
+                        design::font(design::TextRole::Callout),
+                        colors.secondary,
                     )
-                    .selectable(false),
+                    .size()
+                    .x;
+                let block_height = text_block_height(
+                    row,
+                    [
+                        (
+                            label.to_owned(),
+                            design::font(design::TextRole::Body),
+                            colors.text,
+                        ),
+                        (
+                            files.clone(),
+                            design::font(design::TextRole::Caption),
+                            colors.secondary,
+                        ),
+                    ],
+                    1.0,
                 );
+                let text_width = (row.available_width() - size_width - 8.0).max(140.0);
+                text_block_cell(row, text_width, block_height, |cell| {
+                    cell.spacing_mut().item_spacing.y = 1.0;
+                    cell.add(
+                        egui::Label::new(RichText::new(label).size(13.0).color(colors.text))
+                            .truncate()
+                            .selectable(false),
+                    );
+                    cell.add(
+                        egui::Label::new(RichText::new(&files).size(11.0).color(colors.secondary))
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
                 row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
                     row.add(
-                        egui::Label::new(
-                            RichText::new(maintenance::format_bytes(bytes)).size(13.0),
-                        )
-                        .selectable(false),
+                        egui::Label::new(RichText::new(size).size(12.0).color(colors.secondary))
+                            .selectable(false),
                     );
                 });
             });
         }
-        ui.add_space(10.0);
-        separator_line(ui, colors.separator, 0.0);
-        ui.add_space(8.0);
-        centered_row(ui, 20.0, |row| {
-            row.add(
-                egui::Label::new(
-                    RichText::new(s.maint_cache_total)
-                        .font(design::bold_font(13.0))
-                        .color(colors.text),
-                )
-                .selectable(false),
-            );
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                row.add(
-                    egui::Label::new(
-                        RichText::new(maintenance::format_bytes(total))
-                            .font(design::bold_font(13.0))
-                            .color(colors.text),
-                    )
-                    .selectable(false),
-                );
-            });
-        });
-        ui.add_space(12.0);
         let paccache = self
             .capabilities
             .as_ref()
@@ -2542,162 +3571,122 @@ impl Store {
         } else {
             s.maint_cache_aur_missing
         };
-        egui::Frame::new()
-            .fill(colors.background)
-            .stroke(egui::Stroke::new(1.0, colors.separator))
-            .corner_radius(10)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if cache_action_row(
-                    ui,
-                    s.maint_cache_clean_old,
-                    old_description,
-                    old_enabled,
-                    s.maint_clean,
-                ) {
-                    *operation = Some(keep_recent.clone());
-                }
-                separator_line(ui, colors.separator, 14.0);
-                if cache_action_row(
-                    ui,
-                    s.maint_cache_clean_unused,
-                    s.maint_cache_unused_desc,
-                    unused_enabled,
-                    s.maint_clean,
-                ) {
-                    *operation = Some(unused.clone());
-                }
-                separator_line(ui, colors.separator, 14.0);
-                if cache_action_row(
-                    ui,
-                    s.maint_cache_clean_aur,
-                    aur_description,
-                    aur_enabled,
-                    s.maint_clean,
-                ) {
-                    *operation = Some(aur.clone());
-                }
-            });
+        if cache_action_row(
+            ui,
+            s.maint_cache_clean_old,
+            old_description,
+            old_enabled,
+            s.maint_clean,
+        ) {
+            *operation = Some(keep_recent.clone());
+        }
+        if cache_action_row(
+            ui,
+            s.maint_cache_clean_unused,
+            s.maint_cache_unused_desc,
+            unused_enabled,
+            s.maint_clean,
+        ) {
+            *operation = Some(unused.clone());
+        }
+        if cache_action_row(
+            ui,
+            s.maint_cache_clean_aur,
+            aur_description,
+            aur_enabled,
+            s.maint_clean,
+        ) {
+            *operation = Some(aur.clone());
+        }
     }
-    /// Arquivos `.pacnew` com caminho copiável e o comando de mesclagem.
+    /// Arquivos `.pacnew` com o caminho copiável e o comando de mesclagem.
     fn pacnew_body(&mut self, ui: &mut egui::Ui, files: &[maintenance::PacnewFile]) {
         let s = self.s();
         let colors = design::palette(ui.ctx());
-        ui.spacing_mut().item_spacing.y = 0.0;
         for (index, file) in files.iter().enumerate() {
-            if index > 0 {
-                separator_line(ui, colors.separator, 0.0);
-            }
             let (name, directory) = maintenance::split_path(&file.path);
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(0, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let block_height = text_block_height(
-                        ui,
-                        [
-                            (
-                                name.to_owned(),
-                                egui::FontId::proportional(13.5),
-                                colors.text,
-                            ),
-                            (
-                                directory.to_owned(),
-                                egui::FontId::proportional(12.0),
-                                colors.secondary,
-                            ),
-                        ],
-                        1.0,
-                    );
-                    centered_row(ui, block_height.max(28.0), |row| {
-                        row.spacing_mut().item_spacing.x = 10.0;
-                        let (rect, _) =
-                            row.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                        glyph_at(row, rect, design::NavIcon::Document, colors.secondary);
-                        text_block_cell(
-                            row,
-                            (row.available_width() - 130.0).max(140.0),
-                            block_height,
-                            |cell| {
-                                cell.spacing_mut().item_spacing.y = 1.0;
-                                cell.add(
-                                    egui::Label::new(RichText::new(name).size(13.5))
-                                        .truncate()
-                                        .selectable(false),
-                                );
-                                cell.add(
-                                    egui::Label::new(
-                                        RichText::new(directory).size(12.0).color(colors.secondary),
-                                    )
-                                    .truncate()
-                                    .selectable(false),
-                                );
-                            },
-                        );
-                        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                            if design::icon_button(
-                                row,
-                                design::NavIcon::Copy,
-                                s.maint_pacnew_copy_path,
-                            )
-                            .clicked()
-                            {
-                                row.ctx().copy_text(file.path.clone());
-                            }
-                            design::aligned_tag(row, &file.kind, design::Notice::Warning, 64.0);
-                        });
-                    });
-                });
-        }
-        ui.add_space(10.0);
-        egui::Frame::new()
-            .fill(colors.control)
-            .corner_radius(8)
-            .inner_margin(egui::Margin {
-                left: 12,
-                right: 12,
-                top: 10,
-                bottom: 10,
-            })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(s.maint_pacnew_hint)
-                            .size(12.5)
-                            .color(colors.secondary),
-                    )
-                    .wrap()
-                    .selectable(false),
+            let path = file.path.clone();
+            let kind = file.kind.clone();
+            section_row(ui, MAINTENANCE_ROW_HEIGHT, index > 0, |row| {
+                let block_height = text_block_height(
+                    row,
+                    [
+                        (
+                            name.to_owned(),
+                            design::font(design::TextRole::Mono),
+                            colors.text,
+                        ),
+                        (
+                            directory.to_owned(),
+                            egui::FontId::monospace(11.0),
+                            colors.tertiary,
+                        ),
+                    ],
+                    1.0,
                 );
-                ui.add_space(6.0);
-                centered_row(ui, 24.0, |row| {
-                    row.spacing_mut().item_spacing.x = 8.0;
-                    egui::Frame::new()
-                        .fill(colors.background)
-                        .stroke(egui::Stroke::new(1.0, colors.separator))
-                        .corner_radius(6)
-                        .inner_margin(egui::Margin {
-                            left: 8,
-                            right: 8,
-                            top: 3,
-                            bottom: 3,
-                        })
-                        .show(row, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new("sudo pacdiff")
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(colors.text),
-                                )
-                                .selectable(false),
-                            );
-                        });
-                    design::copy_button(row, "pacdiff_copy", "sudo pacdiff", s.copy, s.copied);
+                let text_width = (row.available_width() - 116.0).max(160.0);
+                text_block_cell(row, text_width, block_height, |cell| {
+                    cell.spacing_mut().item_spacing.y = 1.0;
+                    cell.add(
+                        egui::Label::new(
+                            RichText::new(name)
+                                .font(design::font(design::TextRole::Mono))
+                                .color(colors.text),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                    cell.add(
+                        egui::Label::new(
+                            RichText::new(directory)
+                                .monospace()
+                                .size(11.0)
+                                .color(colors.tertiary),
+                        )
+                        .truncate()
+                        .selectable(false),
+                    );
+                });
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    if design::icon_button(row, design::NavIcon::Copy, s.maint_pacnew_copy_path)
+                        .clicked()
+                    {
+                        row.ctx().copy_text(path.clone());
+                    }
+                    design::aligned_tag(row, &kind, design::Notice::Warning, 64.0);
                 });
             });
+        }
+        section_row(ui, MAINTENANCE_ROW_HEIGHT, true, |row| {
+            row.add(
+                egui::Label::new(
+                    RichText::new(s.maint_pacnew_hint)
+                        .size(11.0)
+                        .color(colors.secondary),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        });
+        section_row(ui, MAINTENANCE_ROW_HEIGHT + 4.0, true, |row| {
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                design::copy_button(row, "pacdiff_copy", "sudo pacdiff", s.copy, s.copied);
+                row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
+                    let galley = row.painter().layout_no_wrap(
+                        "sudo pacdiff".to_owned(),
+                        egui::FontId::monospace(11.0),
+                        colors.text,
+                    );
+                    let (rect, _) = row.allocate_exact_size(
+                        egui::vec2(galley.size().x + 16.0, 22.0),
+                        egui::Sense::hover(),
+                    );
+                    row.painter().rect_filled(rect, 6.0, colors.code_bg);
+                    row.painter()
+                        .galley(rect.center() - galley.size() / 2.0, galley, colors.text);
+                });
+            });
+        });
     }
     /// Histórico agrupado por dia, com filtro por ação e paginação incremental.
     fn history_body(&mut self, ui: &mut egui::Ui, history: &[maintenance::HistoryEntry]) {
@@ -2711,8 +3700,9 @@ impl Store {
             s.maint_filter_upgraded,
             s.maint_filter_removed,
         ];
-        design::segmented_control(ui, "maintenance_filter", &labels, &mut self.history_filter);
-        ui.add_space(10.0);
+        section_row(ui, 36.0, false, |row| {
+            design::segmented_control(row, "maintenance_filter", &labels, &mut self.history_filter);
+        });
         let filter = self.query.trim().to_lowercase();
         let mut entries: Vec<&maintenance::HistoryEntry> = history
             .iter()
@@ -2731,58 +3721,234 @@ impl Store {
             })
             .collect();
         if entries.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(s.maint_history_no_match)
-                        .size(13.0)
-                        .color(colors.secondary),
-                )
-                .selectable(false),
-            );
+            section_row(ui, MAINTENANCE_ROW_HEIGHT, true, |row| {
+                row.add(
+                    egui::Label::new(
+                        RichText::new(s.maint_history_no_match)
+                            .size(12.0)
+                            .color(colors.secondary),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            });
             return;
         }
         let more = entries.len() > self.history_limit;
         entries.truncate(self.history_limit.max(1));
-        ui.spacing_mut().item_spacing.y = 0.0;
         let mut current = String::new();
+        let mut after_day = true;
         for entry in entries {
             let day = i18n::parse_iso_date(&entry.date)
                 .map(|date| lang.relative_day(date, today))
                 .unwrap_or_else(|| entry.date.clone());
-            if day != current {
-                if !current.is_empty() {
-                    ui.add_space(10.0);
-                }
+            let new_day = day != current;
+            if new_day {
                 current = day.clone();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.add(
+                after_day = true;
+                section_row(ui, 28.0, false, |row| {
+                    row.add(
                         egui::Label::new(
                             RichText::new(&day)
-                                .size(12.0)
-                                .strong()
+                                .font(design::semibold_font(11.0))
                                 .color(colors.secondary),
                         )
                         .selectable(false),
                     );
-                    let rest = ui.available_rect_before_wrap();
-                    ui.painter().hline(
-                        rest.x_range(),
-                        rest.center().y,
+                    let rect = row.max_rect();
+                    row.painter().hline(
+                        rect.x_range(),
+                        rect.bottom() - 1.0,
                         egui::Stroke::new(1.0, colors.separator),
                     );
                 });
-                ui.add_space(4.0);
             }
-            history_row(ui, entry, &colors);
+            history_row(ui, entry, &colors, !after_day);
+            after_day = false;
         }
         if more {
-            ui.add_space(8.0);
-            if design::subtle_button(ui, s.maint_history_more, true).clicked() {
-                self.history_limit += 30;
-            }
+            section_row(ui, 40.0, true, |row| {
+                let width = row.available_width();
+                row.allocate_ui_with_layout(
+                    egui::vec2(width, 24.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |row| {
+                        if design::Button::new(s.maint_history_more)
+                            .small()
+                            .show(row)
+                            .clicked()
+                        {
+                            self.history_limit += 30;
+                        }
+                    },
+                );
+            });
         }
     }
+    /// Confirmação de uma operação: folha de 440 px com o ícone, o comando
+    /// que o terminal vai executar e as ações da direita. Enter confirma e
+    /// Esc cancela.
+    fn confirmation_modal(&mut self, ctx: &egui::Context) {
+        let Some(operation) = self.confirm.clone() else {
+            return;
+        };
+        let s = self.s();
+        let colors = design::palette(ctx);
+        let dark = ctx.theme() == egui::Theme::Dark;
+        let text = confirmation(&operation, s);
+        let command = backend::operation_command_line(&operation, &self.config);
+        let destructive = has_removal(&operation);
+        let upgrading = matches!(operation, Operation::Upgrade);
+        let allowed = self.allowed(&operation);
+        let mut proceed = false;
+        let mut cancel = false;
+        let mut read_news: Option<String> = None;
+        let modal = egui::Modal::new(egui::Id::new("confirm_operation"))
+            .area(sheet_area("confirm_operation"))
+            .backdrop_color(Color32::from_black_alpha(if dark { 150 } else { 80 }))
+            .frame(design::sheet_frame(ctx))
+            .show(ctx, |ui| {
+                // 392 px de conteúdo mais as duas margens de 24 px.
+                ui.set_width(392.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    modal_tile(ui, &operation);
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.add(
+                            egui::Label::new(design::text(
+                                design::TextRole::Title3,
+                                text.title.clone(),
+                            ))
+                            .wrap(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(text.body).size(13.0).color(colors.secondary),
+                            )
+                            .wrap(),
+                        );
+                        if let Some(note) = text.note {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(note)
+                                        .size(design::TextRole::Caption.size())
+                                        .color(colors.secondary),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                });
+                if let Some(command) = &command {
+                    ui.add_space(16.0);
+                    design::command_row(ui, "confirm_command", command, s.copy, s.copied);
+                }
+                if upgrading && let Some(newest) = self.unread_news().first().cloned() {
+                    ui.add_space(12.0);
+                    egui::Frame::new()
+                        .fill(colors.orange_soft)
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(16.0, 17.0),
+                                    egui::Sense::hover(),
+                                );
+                                design::symbol(
+                                    ui.painter(),
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(rect.left(), rect.top() + 1.0),
+                                        egui::vec2(16.0, 16.0),
+                                    ),
+                                    design::NavIcon::Warning,
+                                    colors.orange,
+                                );
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.add(egui::Label::new(design::headline(
+                                        s.confirm_news_headline,
+                                        13.0,
+                                    )));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&newest.title)
+                                                .size(design::TextRole::Callout.size())
+                                                .color(colors.secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(4.0);
+                                    if design::in_app_link_button(ui, s.confirm_news_read).clicked()
+                                    {
+                                        read_news = Some(newest.link.clone());
+                                    }
+                                });
+                            });
+                        });
+                }
+                if destructive {
+                    ui.add_space(8.0);
+                    design::checkbox_row(
+                        ui,
+                        &mut self.remove_recursive,
+                        s.confirm_remove_recursive,
+                    );
+                }
+                if self.demo {
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(s.demo_no_command_notice)
+                                .size(design::TextRole::Caption.size())
+                                .color(colors.tertiary),
+                        )
+                        .wrap(),
+                    );
+                }
+                ui.add_space(20.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        proceed = design::Button::new(text.action)
+                            .kind(tone_button(text.tone))
+                            .enabled(allowed)
+                            .min_width(80.0)
+                            .show(ui)
+                            .clicked();
+                        cancel = design::Button::new(s.cancel)
+                            .kind(design::ButtonKind::Neutral)
+                            .min_width(80.0)
+                            .show(ui)
+                            .clicked();
+                    },
+                );
+            });
+        // Enter confirma a ação da folha e Esc a descarta.
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if enter && allowed && self.confirm.is_some() {
+            proceed = true;
+        }
+        if let Some(link) = read_news {
+            self.confirm = None;
+            self.open_news(&link);
+        } else if proceed {
+            self.confirm = None;
+            self.execute(with_recursion(operation, self.remove_recursive));
+        } else if cancel || escape || modal.should_close() {
+            self.confirm = None;
+        }
+    }
+
     fn queue_modal(&mut self, ctx: &egui::Context) {
         let s = self.s();
         let colors = design::palette(ctx);
@@ -2793,32 +3959,25 @@ impl Store {
         let mut clear = false;
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("queue_review"))
+            .area(sheet_area("queue_review"))
             .backdrop_color(Color32::from_black_alpha(if dark { 150 } else { 80 }))
-            .frame(
-                egui::Frame::new()
-                    .fill(colors.background)
-                    .stroke(egui::Stroke::new(1.0, colors.separator))
-                    .corner_radius(16)
-                    .inner_margin(24)
-                    .shadow(ctx.global_style().visuals.window_shadow),
-            )
+            .frame(design::sheet_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(450.0);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(icon_rect, 10.0, colors.accent_soft);
-                    let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(
-                        egui::Rect::from_center_size(icon_rect.center(), egui::vec2(20.0, 20.0)),
-                    ));
-                    icon_ui.visuals_mut().override_text_color = Some(colors.blue);
-                    design::line_icon(&mut icon_ui, design::NavIcon::Queue, 20.0);
+                ui.set_width(392.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    design::icon_tile(ui, design::NavIcon::Queue, design::Tint::Blue, 44.0);
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.add(egui::Label::new(design::heading(s.queue_modal_title, 19.0)).wrap());
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.add(
+                            egui::Label::new(design::text(
+                                design::TextRole::Title3,
+                                s.queue_modal_title,
+                            ))
+                            .wrap(),
+                        );
                         ui.add(
                             egui::Label::new(
                                 RichText::new(s.queue_modal_body)
@@ -2829,29 +3988,28 @@ impl Store {
                         );
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(16.0);
                 if empty {
-                    ui.label(
-                        RichText::new(s.queue_empty)
-                            .size(13.0)
-                            .color(colors.secondary),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(s.queue_empty)
+                                .size(13.0)
+                                .color(colors.secondary),
+                        )
+                        .wrap(),
                     );
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt("queue_list")
-                        .max_height(280.0)
+                        .max_height(300.0)
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 12.0;
-                            if !self.queue_install.is_empty() {
-                                queue_section(ui, s.queue_to_install, &mut self.queue_install, s);
-                            }
-                            if !self.queue_remove.is_empty() {
-                                queue_section(ui, s.queue_to_remove, &mut self.queue_remove, s);
-                            }
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            queue_section(ui, s.queue_to_install, &mut self.queue_install, s);
+                            queue_section(ui, s.queue_to_remove, &mut self.queue_remove, s);
                         });
                 }
                 if !self.queue_remove.is_empty() {
-                    ui.add_space(2.0);
+                    ui.add_space(8.0);
                     design::checkbox_row(
                         ui,
                         &mut self.remove_recursive,
@@ -2859,34 +4017,41 @@ impl Store {
                     );
                 }
                 if self.demo {
-                    design::callout(ui, design::Notice::Info, s.demo_no_command_notice);
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(s.demo_no_command_notice)
+                                .size(design::TextRole::Caption.size())
+                                .color(colors.tertiary),
+                        )
+                        .wrap(),
+                    );
                 }
-                ui.add_space(10.0);
+                ui.add_space(20.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 28.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if !empty {
-                            clear = design::subtle_button(ui, s.queue_clear, false).clicked();
+                            clear = design::Button::new(s.queue_clear)
+                                .kind(design::ButtonKind::Neutral)
+                                .show(ui)
+                                .clicked();
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            run = design::pill_tone(
-                                ui,
-                                s.queue_run,
-                                allowed,
-                                design::Tone::Primary,
-                                96.0,
-                            )
-                            .clicked();
-                            close = design::pill_tone(
-                                ui,
-                                s.cancel,
-                                true,
-                                design::Tone::Secondary,
-                                96.0,
-                            )
-                            .clicked();
+                            run = design::Button::new(s.queue_run)
+                                .kind(design::ButtonKind::Primary)
+                                .enabled(allowed)
+                                .min_width(80.0)
+                                .show(ui)
+                                .clicked();
+                            close = design::Button::new(s.cancel)
+                                .kind(design::ButtonKind::Neutral)
+                                .min_width(80.0)
+                                .show(ui)
+                                .clicked();
                         });
                     },
                 );
@@ -2902,6 +4067,48 @@ impl Store {
         } else if close || modal.should_close() {
             self.queue_review = false;
         }
+    }
+}
+
+/// Área da folha modal: centralizada na horizontal e 120 px do topo, como no
+/// protótipo. O fundo escurecido cobre a janela inteira, incluindo a barra
+/// lateral.
+fn sheet_area(id: &str) -> egui::Area {
+    egui::Modal::default_area(egui::Id::new(id))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 120.0))
+}
+
+/// Bloco de 44 px do topo de uma confirmação: o ícone do aplicativo ou o
+/// bloco do glifo da operação.
+fn modal_tile(ui: &mut egui::Ui, operation: &Operation) {
+    match operation {
+        Operation::Install(package)
+        | Operation::Update(package)
+        | Operation::Remove(package)
+        | Operation::RemoveRecursive(package) => {
+            design::app_icon_static(ui, package, 44.0);
+        }
+        Operation::Upgrade | Operation::SyncRepositories => {
+            design::icon_tile(ui, design::NavIcon::Updates, design::Tint::Blue, 44.0);
+        }
+        Operation::Batch { .. } => {
+            design::icon_tile(ui, design::NavIcon::Queue, design::Tint::Blue, 44.0);
+        }
+        Operation::RemoveOrphans(_) => {
+            design::icon_tile(ui, design::NavIcon::Trash, design::Tint::Red, 44.0);
+        }
+        Operation::CleanCache(_) => {
+            design::icon_tile(ui, design::NavIcon::Archive, design::Tint::Blue, 44.0);
+        }
+    }
+}
+
+/// Tipo de botão da ação principal da confirmação.
+fn tone_button(tone: design::Tone) -> design::ButtonKind {
+    match tone {
+        design::Tone::Primary => design::ButtonKind::Primary,
+        design::Tone::Danger => design::ButtonKind::Destructive,
+        design::Tone::Secondary => design::ButtonKind::Secondary,
     }
 }
 impl eframe::App for Store {
@@ -2932,6 +4139,45 @@ impl eframe::App for Store {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             ctx.memory_mut(|m| m.request_focus(search_id));
         }
+        // Ctrl+1..6 escolhe a página, Ctrl+R recarrega a atual e Ctrl+, abre
+        // os ajustes; os mesmos atalhos aparecem nas dicas das ações.
+        for (index, key) in [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                let tab = [
+                    Tab::Explore,
+                    Tab::Categories,
+                    Tab::Installed,
+                    Tab::Updates,
+                    Tab::News,
+                    Tab::Maintenance,
+                ][index];
+                let changed = self.tab != tab;
+                self.tab = tab;
+                self.selected = None;
+                if tab != Tab::Explore {
+                    self.search_due = None;
+                }
+                if changed && tab == Tab::Explore && !self.query.trim().is_empty() {
+                    self.search();
+                }
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+            self.reload_current();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.settings_open = true;
+        }
         if self.selected.is_some()
             && self.confirm.is_none()
             && !ctx.memory(|m| m.focused().is_some())
@@ -2939,247 +4185,6 @@ impl eframe::App for Store {
         {
             self.close_package();
         }
-        let unread_news = self.unread_news().len();
-        egui::Panel::left("navigation")
-            .exact_size(230.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ctx).sidebar)
-                    .inner_margin(egui::Margin {
-                        left: 14,
-                        right: 14,
-                        top: 22,
-                        bottom: 16,
-                    }),
-            )
-            .show(root, |ui| {
-                ui.horizontal(|ui| {
-                    // Grade da barra lateral: ícones centrados em 18,5 px e
-                    // textos a 38 px da margem, iguais na busca e na navegação.
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(8.5);
-                    design::pacman_logo(ui, 20.0);
-                    ui.add_space(9.5);
-                    ui.add(egui::Label::new(design::heading("PacManager", 16.0)).selectable(false));
-                });
-                ui.add_space(14.0);
-                let focused = ui.memory(|m| m.has_focus(search_id));
-                let colors = design::palette(ui.ctx());
-                let search_width = ui.available_width();
-                let mut filters = None;
-                let search_frame = egui::Frame::new()
-                    .fill(if focused {
-                        colors.background
-                    } else {
-                        colors.search
-                    })
-                    .stroke(if focused {
-                        egui::Stroke::new(1.5, colors.blue.gamma_multiply(0.8))
-                    } else {
-                        egui::Stroke::new(1.0, Color32::TRANSPARENT)
-                    })
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin {
-                        left: 10,
-                        right: 7,
-                        top: 6,
-                        bottom: 6,
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width((search_width - 19.0).max(0.0));
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            ui.scope(|ui| {
-                                ui.visuals_mut().override_text_color = Some(colors.secondary);
-                                design::line_icon(ui, design::NavIcon::Search, 15.0);
-                            });
-                            let text_width =
-                                (ui.available_width() - 16.0 - ui.spacing().item_spacing.x)
-                                    .max(0.0);
-                            let response = ui.add(
-                                egui::TextEdit::singleline(&mut self.query)
-                                    .id(search_id)
-                                    .font(egui::FontId::proportional(13.0))
-                                    .frame(egui::Frame::NONE)
-                                    .hint_text(match self.tab {
-                                        Tab::Installed => s.search_filter_installed,
-                                        Tab::Updates => s.search_filter_updates,
-                                        Tab::News => s.search_filter_news,
-                                        Tab::Maintenance => s.search_filter_maintenance,
-                                        _ => s.search_packages,
-                                    })
-                                    .desired_width(text_width),
-                            );
-                            if response.changed()
-                                && self.tab == Tab::Categories
-                                && !self.query.trim().is_empty()
-                            {
-                                self.tab = Tab::Explore;
-                            }
-                            if response.changed() && self.tab == Tab::Explore {
-                                self.schedule_search(ctx, Instant::now());
-                            }
-                            if response.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                self.selected = None;
-                                if self.tab == Tab::Explore {
-                                    self.search();
-                                }
-                            }
-                            filters = Some(design::filter_button_labeled(ui, self.aur, s.filters));
-                        });
-                    });
-                if let Some(filters) = filters {
-                    let field = search_frame.response.rect;
-                    egui::Popup::menu(&filters)
-                        .anchor(field)
-                        .align(egui::RectAlign::BOTTOM_START)
-                        .gap(6.0)
-                        .show(|ui| {
-                            ui.set_width(field.width() - 12.0);
-                            ui.label(
-                                RichText::new(s.search_also_in)
-                                    .size(11.0)
-                                    .color(design::palette(ui.ctx()).secondary),
-                            );
-                            let enabled = self
-                                .capabilities
-                                .as_ref()
-                                .is_some_and(|c| c.has_aur_helper());
-                            let mut aur = self.aur;
-                            let changed = ui
-                                .add_enabled_ui(enabled, |ui| {
-                                    design::switch_row(
-                                        ui,
-                                        &mut aur,
-                                        s.aur_label,
-                                        if enabled {
-                                            s.aur_community_desc
-                                        } else {
-                                            s.aur_install_helper_hint
-                                        },
-                                    )
-                                    .changed()
-                                })
-                                .inner;
-                            if changed {
-                                self.aur = aur;
-                                if self.tab == Tab::Explore {
-                                    self.search();
-                                }
-                            }
-                        });
-                }
-                ui.add_space(18.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (tab, label, icon) in [
-                    (Tab::Explore, s.nav_explore, design::NavIcon::Discover),
-                    (
-                        Tab::Categories,
-                        s.nav_categories,
-                        design::NavIcon::Categories,
-                    ),
-                    (Tab::Installed, s.nav_installed, design::NavIcon::Installed),
-                    (Tab::Updates, s.nav_updates, design::NavIcon::Updates),
-                    (Tab::News, s.nav_news, design::NavIcon::News),
-                    (
-                        Tab::Maintenance,
-                        s.nav_maintenance,
-                        design::NavIcon::Maintenance,
-                    ),
-                ] {
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 34.0),
-                        egui::Sense::hover(),
-                    );
-                    let response = ui
-                        .interact(rect, ui.id().with(("nav", tab as u8)), egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::SelectableLabel,
-                            true,
-                            self.tab == tab,
-                            label,
-                        )
-                    });
-                    let selected = self.tab == tab;
-                    let colors = design::palette(ui.ctx());
-                    let hover = ui.ctx().animate_bool_with_time(
-                        response.id.with("nav_hover"),
-                        response.hovered(),
-                        0.12,
-                    );
-                    let fill = if selected {
-                        colors.nav_selected
-                    } else {
-                        Color32::TRANSPARENT.lerp_to_gamma(colors.nav_hover, hover)
-                    };
-                    ui.painter().rect_filled(rect, 8.0, fill);
-                    design::focus_ring(ui, &response, rect, 8);
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect.shrink2(egui::vec2(10.0, 8.0)))
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    );
-                    child.visuals_mut().override_text_color =
-                        Some(if selected { colors.blue } else { colors.text });
-                    child.spacing_mut().item_spacing.x = 11.0;
-                    design::line_icon(&mut child, icon, 17.0);
-                    let text = RichText::new(label).size(14.0);
-                    child.add(
-                        egui::Label::new(if selected { text.strong() } else { text })
-                            .selectable(false),
-                    );
-                    if tab == Tab::Updates && !self.updates.is_empty() {
-                        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            design::badge(ui, &self.updates.len().to_string(), true);
-                        });
-                    }
-                    if tab == Tab::News && unread_news > 0 {
-                        child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            design::badge(ui, &unread_news.to_string(), false);
-                        });
-                    }
-                    if response.clicked() {
-                        let changed = self.tab != tab;
-                        self.tab = tab;
-                        self.selected = None;
-                        if tab != Tab::Explore {
-                            self.search_due = None;
-                        }
-                        if changed && tab == Tab::Explore && !self.query.trim().is_empty() {
-                            self.search();
-                        }
-                    }
-                }
-                let has_queue = self.queue_len() > 0;
-                let footer_height = if has_queue { 76.0 } else { 34.0 };
-                let footer = egui::Rect::from_min_size(
-                    egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - footer_height),
-                    egui::vec2(ui.max_rect().width(), footer_height),
-                );
-                let mut footer_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(footer)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                footer_ui.spacing_mut().item_spacing.y = 4.0;
-                if has_queue {
-                    let queue = queue_button(&mut footer_ui, self.queue_len(), s);
-                    if queue.clicked() {
-                        self.queue_review = true;
-                    }
-                }
-                let preferences = design::sidebar_button(
-                    &mut footer_ui,
-                    design::NavIcon::Appearance,
-                    s.nav_preferences,
-                );
-                self.preferences_menu(&preferences);
-            });
         if !self.status.is_empty() || self.running {
             egui::Panel::bottom("status")
                 .resizable(false)
@@ -3226,462 +4231,1354 @@ impl eframe::App for Store {
                 });
         }
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ctx).background)
-                    .inner_margin(egui::Margin {
-                        left: 32,
-                        right: 32,
-                        top: 26,
-                        bottom: 0,
-                    }),
-            )
+            .frame(egui::Frame::new().fill(design::palette(ctx).background))
             .show(root, |ui| {
-                if let Some(package) = self.selected.clone() {
-                    self.package_page(ui, &package);
-                    return;
-                }
-                if self.tab == Tab::Maintenance {
-                    self.maintenance_page(ui);
-                    return;
-                }
-                if self.tab == Tab::News {
-                    self.news_page(ui);
-                    return;
-                }
-                let browsing = self.tab == Tab::Explore && self.query.trim().is_empty();
-                let loading = match self.tab {
-                    Tab::Explore => self.searching || self.search_due.is_some(),
-                    Tab::Installed => self.installed_loading,
-                    Tab::Updates => self.updates_loading,
-                    Tab::News => self.news_loading,
-                    Tab::Categories => self.catalog_loading,
-                    Tab::Maintenance => self.maintenance_loading,
-                };
-                let query = self.query.to_lowercase();
-                let groups = if matches!(self.tab, Tab::Categories) || browsing {
-                    Vec::new()
-                } else {
-                    let source = match self.tab {
-                        Tab::Explore => &self.results,
-                        Tab::Installed => &self.installed,
-                        _ => &self.updates,
-                    };
-                    let indices: Vec<usize> = source
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, p)| {
-                            (self.tab != Tab::Installed || self.all || p.is_app)
-                                && (self.tab == Tab::Explore
-                                    || query.is_empty()
-                                    || format!("{} {} {}", p.name, p.display_name, p.description)
-                                        .to_lowercase()
-                                        .contains(&query))
-                        })
-                        .map(|(i, _)| i)
-                        .collect();
-                    package_groups(source, &indices)
-                };
-                let category_title = match self.collection.as_deref() {
-                    Some(id) => self.lang.category_title(id),
-                    None => s.all_applications,
-                };
-                let filtered = !query.is_empty();
-                let title = match self.tab {
-                    Tab::Explore if browsing => s.title_explore,
-                    Tab::Explore => s.title_search_results,
-                    Tab::Installed => s.title_installed,
-                    Tab::Updates => s.title_updates,
-                    Tab::News => s.title_news,
-                    Tab::Categories => s.title_categories,
-                    Tab::Maintenance => s.title_maintenance,
-                };
-                let n = groups.len();
-                let subtitle = match self.tab {
-                    Tab::Explore if browsing => s.subtitle_explore.to_owned(),
-                    Tab::Explore if loading => {
-                        format!("{} “{}”", s.searching, self.query.trim())
-                    }
-                    Tab::Explore => format!(
-                        "{} · “{}”",
-                        plural(n, s.result_one, s.result_many),
-                        self.query.trim()
-                    ),
-                    _ if loading => s.loading.to_owned(),
-                    Tab::Installed if self.all => plural(n, s.package_one, s.package_many),
-                    Tab::Installed => plural(n, s.app_one, s.app_many),
-                    Tab::Updates if n == 0 && !filtered => s.up_to_date.to_owned(),
-                    Tab::Updates if n == 1 => s.one_update_available.to_owned(),
-                    Tab::Updates => format!("{n} {}", s.updates_available_suffix),
-                    Tab::Maintenance => s.subtitle_maintenance.to_owned(),
-                    Tab::News => s.subtitle_news.to_owned(),
-                    Tab::Categories => format!(
-                        "{} · {}",
-                        category_title,
-                        plural(
-                            category_indices(&self.catalog, self.collection.as_deref()).len(),
-                            s.app_one,
-                            s.app_many
-                        )
-                    ),
-                };
-                let tab = self.tab;
-                page_header(ui, title, &subtitle, |ui| match tab {
-                    Tab::Updates => {
-                        let upgrade = Operation::Upgrade;
-                        if design::pill_tone(
-                            ui,
-                            s.update_all,
-                            self.allowed(&upgrade)
-                                && !self.updates_loading
-                                && !self.updates.is_empty(),
-                            design::Tone::Primary,
-                            110.0,
-                        )
-                        .clicked()
-                        {
-                            self.ask(upgrade);
-                        }
-                        if self.capabilities.as_ref().is_some_and(|c| c.checkupdates) {
-                            let refresh = design::pill_tone(
-                                ui,
-                                s.check_updates,
-                                !self.running && !self.updates_loading,
-                                design::Tone::Secondary,
-                                0.0,
-                            );
-                            if refresh.on_hover_text(s.check_updates_tooltip).clicked() {
-                                self.refresh_updates();
-                            }
-                        } else {
-                            let sync = Operation::SyncRepositories;
-                            if design::pill_tone(
-                                ui,
-                                s.sync_repos,
-                                self.allowed(&sync)
-                                    && !self.installed_loading
-                                    && !self.updates_loading,
-                                design::Tone::Secondary,
-                                0.0,
-                            )
-                            .on_hover_text(s.sync_repos_tooltip)
-                            .clicked()
-                            {
-                                self.ask(sync);
-                            }
-                        }
-                    }
-                    Tab::Installed => {
-                        if design::pill_tone(
-                            ui,
-                            s.reload,
-                            !self.running && !self.installed_loading && !self.updates_loading,
-                            design::Tone::Secondary,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            self.refresh();
-                        }
-                        ui.add_space(8.0);
-                        design::toggle(ui, &mut self.all, s.system_packages_toggle)
-                            .on_hover_text(s.system_packages_tooltip);
-                    }
-                    _ => {}
-                });
-                if self.tab == Tab::Updates {
-                    self.news_notice(ui);
-                }
-                if browsing {
-                    self.explore(ui);
-                    return;
-                }
-                if self.tab == Tab::Categories {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                        if design::chip(ui, s.all_chip, self.collection.is_none()).clicked() {
-                            self.collection = None;
-                        }
-                        for collection in catalog::CATEGORY_DEFINITIONS {
-                            if category_indices(&self.catalog, Some(collection.id)).is_empty() {
-                                continue;
-                            }
-                            if design::chip(
-                                ui,
-                                self.lang.category_title(collection.id),
-                                self.collection.as_deref() == Some(collection.id),
-                            )
-                            .clicked()
-                            {
-                                self.collection = Some(collection.id.into());
-                            }
-                        }
-                    });
-                    ui.add_space(14.0);
-                }
-                if let Some(error) = &self.error {
-                    design::callout(ui, design::Notice::Error, error);
-                    ui.add_space(10.0);
-                }
-                if loading {
-                    centered_loader(ui);
-                    return;
-                }
-                if self.tab == Tab::Categories {
-                    if let Some(error) = &self.catalog_error {
-                        design::callout(ui, design::Notice::Error, error);
-                    }
-                    let indices = category_indices(&self.catalog, self.collection.as_deref());
-                    if indices.is_empty() {
-                        design::empty_state(
-                            ui,
-                            design::NavIcon::Categories,
-                            s.empty_category_title,
-                            s.empty_category_body,
-                        );
-                        return;
-                    }
-                    let columns = columns(ui.available_width());
-                    let rows = indices.len().div_ceil(columns);
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 80.0, rows, |ui, range| {
-                            let start = range.start * columns;
-                            let end = (range.end * columns).min(indices.len());
-                            self.catalog_grid(ui, &indices[start..end], "category");
-                        });
-                    return;
-                }
-                if groups.is_empty() {
-                    let (icon, title, message) = match self.tab {
-                        Tab::Explore => (
-                            design::NavIcon::Search,
-                            s.empty_filter_title,
-                            if self.aur {
-                                s.empty_search_aur_body
-                            } else {
-                                s.empty_search_no_aur_body
-                            },
-                        ),
-                        _ if filtered => (
-                            design::NavIcon::Search,
-                            s.empty_filter_title,
-                            s.empty_filter_body,
-                        ),
-                        Tab::Updates if self.error.is_none() => {
-                            (design::NavIcon::Check, s.up_to_date, s.empty_updates_body)
-                        }
-                        Tab::Updates => (
-                            design::NavIcon::Updates,
-                            s.updates_error_title,
-                            s.updates_error_body,
-                        ),
-                        _ => (
-                            design::NavIcon::Installed,
-                            s.empty_installed_title,
-                            s.empty_installed_body,
-                        ),
-                    };
-                    design::empty_state(ui, icon, title, message);
-                    return;
-                }
-                ui.spacing_mut().item_spacing.y = 6.0;
-                egui::ScrollArea::vertical()
-                    .id_salt(("package_list", self.tab as u8))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for group in &groups {
-                            let packages: Vec<Package> = group
-                                .iter()
-                                .map(|&index| {
-                                    match self.tab {
-                                        Tab::Explore => &self.results[index],
-                                        Tab::Installed => &self.installed[index],
-                                        _ => &self.updates[index],
-                                    }
-                                    .clone()
-                                })
-                                .collect();
-                            if packages.len() == 1 {
-                                self.package_row(ui, &packages[0], true);
-                            } else {
-                                self.package_repository_group(ui, &packages);
-                            }
-                        }
-                        ui.add_space(20.0);
-                    });
+                let full = ui.max_rect();
+                self.sidebar(ui, full);
+                let content = egui::Rect::from_min_max(
+                    egui::pos2(full.left() + 264.0, full.top() + 28.0),
+                    egui::pos2(full.right() - 32.0, full.bottom() - 32.0),
+                );
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("content")
+                        .max_rect(content)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                self.content(&mut child);
             });
-        if let Some(operation) = self.confirm.clone() {
-            let colors = design::palette(ctx);
-            let dark = ctx.theme() == egui::Theme::Dark;
-            let mut proceed = false;
-            let mut cancel = false;
-            let mut read_news: Option<String> = None;
-            let destructive = has_removal(&operation);
-            let upgrading = matches!(operation, Operation::Upgrade);
-            let modal = egui::Modal::new(egui::Id::new("confirm_operation"))
-                .backdrop_color(Color32::from_black_alpha(if dark { 150 } else { 80 }))
-                .frame(
-                    egui::Frame::new()
-                        .fill(colors.background)
-                        .stroke(egui::Stroke::new(1.0, colors.separator))
-                        .corner_radius(16)
-                        .inner_margin(24)
-                        .shadow(ctx.global_style().visuals.window_shadow),
-                )
-                .show(ctx, |ui| {
-                    ui.set_width(400.0);
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    let text = confirmation(&operation, s);
-                    match &operation {
-                        Operation::Install(p) | Operation::Update(p) | Operation::Remove(p) => {
-                            design::app_icon_static(ui, p, 56.0);
-                        }
-                        Operation::RemoveRecursive(p) => {
-                            design::app_icon_static(ui, p, 56.0);
-                        }
-                        Operation::Upgrade | Operation::SyncRepositories => {
-                            modal_icon(ui, colors, design::NavIcon::Updates);
-                        }
-                        Operation::Batch { .. } => {
-                            modal_icon(ui, colors, design::NavIcon::Queue);
-                        }
-                        Operation::RemoveOrphans(_) | Operation::CleanCache(_) => {
-                            modal_icon(ui, colors, design::NavIcon::Trash);
-                        }
-                    }
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(design::heading(text.title, 19.0)).wrap());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(text.body).size(13.0).color(colors.secondary),
-                        )
-                        .wrap(),
-                    );
-                    match &operation {
-                        Operation::Install(package) | Operation::Update(package) => {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    source_label(&package.source, s),
-                                    package.version
-                                ))
-                                .size(12.0)
-                                .color(colors.secondary),
-                            );
-                        }
-                        Operation::Batch {
-                            install, remove, ..
-                        } => {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}: {} · {}: {}",
-                                    s.queue_to_install,
-                                    install.len(),
-                                    s.queue_to_remove,
-                                    remove.len()
-                                ))
-                                .size(12.0)
-                                .color(colors.secondary),
-                            );
-                        }
-                        Operation::Remove(package) | Operation::RemoveRecursive(package) => {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {}",
-                                    source_label(&package.source, s),
-                                    package.version
-                                ))
-                                .size(12.0)
-                                .color(colors.secondary),
-                            );
-                        }
-                        Operation::RemoveOrphans(names) => {
-                            ui.label(
-                                RichText::new(plural(names.len(), s.package_one, s.package_many))
-                                    .size(12.0)
-                                    .color(colors.secondary),
-                            );
-                        }
-                        _ => {}
-                    }
-                    if let Some(note) = text.note {
-                        ui.add_space(2.0);
-                        design::callout(ui, design::Notice::Warning, note);
-                    }
-                    if upgrading && let Some(newest) = self.unread_news().first().cloned() {
-                        design::callout_with(ui, design::Notice::Warning, |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(s.confirm_news_note)
-                                        .size(12.5)
-                                        .color(colors.text),
-                                )
-                                .wrap(),
-                            );
-                            ui.add(egui::Label::new(design::heading(&newest.title, 13.0)).wrap());
-                            // O botão tem 9 px de margem interna: recuar a linha
-                            // alinha o texto com a borda esquerda do parágrafo.
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.add_space(-9.0);
-                                if design::subtle_button(ui, s.confirm_news_read, true).clicked() {
-                                    read_news = Some(newest.link.clone());
-                                }
-                            });
-                        });
-                    }
-                    if destructive {
-                        ui.add_space(2.0);
-                        design::checkbox_row(
-                            ui,
-                            &mut self.remove_recursive,
-                            s.confirm_remove_recursive,
-                        );
-                    }
-                    if self.demo {
-                        design::callout(ui, design::Notice::Info, s.demo_no_command_notice);
-                    }
-                    ui.add_space(10.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 28.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            proceed = design::pill_tone(
-                                ui,
-                                text.action,
-                                self.allowed(&operation),
-                                text.tone,
-                                96.0,
-                            )
-                            .clicked();
-                            cancel = design::pill_tone(
-                                ui,
-                                s.cancel,
-                                true,
-                                design::Tone::Secondary,
-                                96.0,
-                            )
-                            .clicked();
-                        },
-                    );
-                });
-            if let Some(link) = read_news {
-                self.confirm = None;
-                self.open_news(&link);
-            } else if proceed {
-                self.confirm = None;
-                self.execute(with_recursion(operation, self.remove_recursive));
-            } else if cancel || modal.should_close() {
-                self.confirm = None;
-            }
-        }
+        self.confirmation_modal(ctx);
         if self.queue_review {
             self.queue_modal(ctx);
         }
     }
+}
+
+impl Store {
+    /// Barra lateral flutuante: painel arredondado de 216 px com 8 px de recuo.
+    fn sidebar(&mut self, ui: &mut egui::Ui, full: egui::Rect) {
+        let colors = design::palette(ui.ctx());
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(full.left() + 8.0, full.top() + 8.0),
+            egui::pos2(full.left() + 224.0, full.bottom() - 8.0),
+        );
+        let shadow = Color32::from_black_alpha(if ui.visuals().dark_mode { 60 } else { 10 });
+        ui.painter()
+            .rect_filled(rect.translate(egui::vec2(0.0, 1.0)), 14.0, shadow);
+        ui.painter().rect_filled(rect, 14.0, colors.sidebar);
+        ui.painter().rect_stroke(
+            rect,
+            14.0,
+            egui::Stroke::new(1.0, colors.sidebar_stroke),
+            egui::StrokeKind::Inside,
+        );
+        let inner = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 10.0, rect.top() + 16.0),
+            egui::pos2(rect.right() - 10.0, rect.bottom() - 10.0),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("sidebar")
+                .max_rect(inner)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        self.sidebar_content(&mut child);
+    }
+
+    /// Conteúdo da barra lateral: marca, busca, seções e rodapé.
+    fn sidebar_content(&mut self, ui: &mut egui::Ui) {
+        let s = self.s();
+        let ctx = ui.ctx().clone();
+        let colors = design::palette(&ctx);
+        let width = ui.available_width();
+        // Marca
+        let (brand, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::hover());
+        let mut brand_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("brand")
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(brand.left() + 6.0, brand.top()),
+                    egui::pos2(brand.right() - 6.0, brand.bottom()),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        brand_ui.spacing_mut().item_spacing.x = 8.0;
+        design::pacman_logo(&mut brand_ui, 18.0);
+        brand_ui.add(
+            egui::Label::new(design::text(design::TextRole::Title3, "PacManager"))
+                .selectable(false),
+        );
+        // Busca
+        ui.add_space(14.0);
+        let search_id = egui::Id::new("sidebar_search");
+        let focused = ui.memory(|m| m.has_focus(search_id));
+        let has_text = !self.query.trim().is_empty();
+        let (field, field_response) =
+            ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+        ui.painter().rect_filled(field, 8.0, colors.field);
+        if focused {
+            ui.painter().rect_stroke(
+                field,
+                8.0,
+                egui::Stroke::new(1.5, colors.accent.gamma_multiply(0.9)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if field_response.clicked() {
+            ui.memory_mut(|m| m.request_focus(search_id));
+        }
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("sidebar_search_row")
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(field.left() + 8.0, field.top()),
+                    egui::pos2(field.right() - 6.0, field.bottom()),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 6.0;
+        row.scope(|ui| {
+            ui.visuals_mut().override_text_color = Some(colors.secondary);
+            design::line_icon(ui, design::NavIcon::Search, 14.0);
+        });
+        let hint = match self.tab {
+            Tab::Installed => s.search_filter_installed,
+            Tab::Updates => s.search_filter_updates,
+            Tab::News => s.search_filter_news,
+            Tab::Maintenance => s.search_filter_maintenance,
+            _ => s.search_packages,
+        };
+        let keycap_font = design::font(design::TextRole::Caption);
+        let keycap_width = row
+            .painter()
+            .layout_no_wrap("Ctrl F".into(), keycap_font.clone(), colors.tertiary)
+            .size()
+            .x
+            + 10.0;
+        let trail = if focused || has_text {
+            24.0
+        } else {
+            keycap_width
+        };
+        let text_width = (row.available_width() - trail - 6.0).max(24.0);
+        let response = row.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .id(search_id)
+                .font(design::font(design::TextRole::Body))
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .hint_text(hint)
+                .desired_width(text_width),
+        );
+        if response.changed() && self.tab == Tab::Categories && !self.query.trim().is_empty() {
+            self.tab = Tab::Explore;
+        }
+        if response.changed() && self.tab == Tab::Explore {
+            self.schedule_search(&ctx, Instant::now());
+        }
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.selected = None;
+            if self.tab == Tab::Explore {
+                self.search();
+            }
+        }
+        let mut filters = None;
+        if focused || has_text {
+            filters = Some(design::filter_button_labeled(&mut row, self.aur, s.filters));
+        } else {
+            let keycap = egui::Rect::from_min_size(
+                egui::pos2(field.right() - 6.0 - keycap_width, field.center().y - 8.0),
+                egui::vec2(keycap_width, 16.0),
+            );
+            ui.painter().rect_stroke(
+                keycap,
+                4.0,
+                egui::Stroke::new(1.0, colors.separator),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                keycap.center(),
+                egui::Align2::CENTER_CENTER,
+                "Ctrl F",
+                keycap_font,
+                colors.tertiary,
+            );
+        }
+        if let Some(filters) = filters {
+            egui::Popup::menu(&filters)
+                .anchor(field)
+                .align(egui::RectAlign::BOTTOM_START)
+                .gap(6.0)
+                .show(|ui| {
+                    ui.set_width(field.width() - 12.0);
+                    ui.label(
+                        RichText::new(s.search_also_in)
+                            .size(11.0)
+                            .color(design::palette(ui.ctx()).secondary),
+                    );
+                    let enabled = self
+                        .capabilities
+                        .as_ref()
+                        .is_some_and(|c| c.has_aur_helper());
+                    let mut aur = self.aur;
+                    let changed = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            design::switch_row(
+                                ui,
+                                &mut aur,
+                                s.aur_label,
+                                if enabled {
+                                    s.aur_community_desc
+                                } else {
+                                    s.aur_install_helper_hint
+                                },
+                            )
+                            .changed()
+                        })
+                        .inner;
+                    if changed {
+                        self.aur = aur;
+                        if self.tab == Tab::Explore {
+                            self.search();
+                        }
+                    }
+                });
+        }
+        // Navegação
+        let unread_news = self.unread_news().len();
+        let discover = [
+            (Tab::Explore, s.nav_explore, design::NavIcon::Discover),
+            (
+                Tab::Categories,
+                s.nav_categories,
+                design::NavIcon::Categories,
+            ),
+        ];
+        let system = [
+            (Tab::Installed, s.nav_installed, design::NavIcon::Installed),
+            (Tab::Updates, s.nav_updates, design::NavIcon::Updates),
+            (Tab::News, s.nav_news, design::NavIcon::News),
+            (
+                Tab::Maintenance,
+                s.nav_maintenance,
+                design::NavIcon::Maintenance,
+            ),
+        ];
+        let mut index = 1;
+        for (header, items) in [
+            (s.nav_section_discover, &discover[..]),
+            (s.nav_section_system, &system[..]),
+        ] {
+            ui.add_space(16.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+            ui.painter().text(
+                egui::pos2(rect.left() + 8.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                header,
+                design::semibold_font(design::TextRole::Caption.size()),
+                colors.tertiary,
+            );
+            for (tab, label, icon) in items {
+                let count = match tab {
+                    Tab::Updates => self.updates.len(),
+                    Tab::News => unread_news,
+                    _ => 0,
+                };
+                self.nav_row(ui, *tab, label, *icon, index, count);
+                index += 1;
+            }
+        }
+        // Rodapé
+        let has_queue = self.queue_len() > 0;
+        let footer_height = if has_queue { 56.0 } else { 28.0 };
+        let footer = egui::Rect::from_min_size(
+            egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - footer_height),
+            egui::vec2(width, footer_height),
+        );
+        let mut footer_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("sidebar_footer")
+                .max_rect(footer)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        footer_ui.spacing_mut().item_spacing.y = 0.0;
+        if has_queue {
+            let queue =
+                design::sidebar_button(&mut footer_ui, design::NavIcon::Queue, s.queue_label)
+                    .on_hover_text(s.queue_review);
+            let count = self.queue_len().to_string();
+            footer_ui.painter().text(
+                egui::pos2(footer_ui.max_rect().right() - 8.0, queue.rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                count,
+                design::semibold_font(design::TextRole::Callout.size()),
+                colors.secondary,
+            );
+            if queue.clicked() {
+                self.queue_review = true;
+            }
+        }
+        let preferences =
+            design::sidebar_button(&mut footer_ui, design::NavIcon::Gear, s.nav_settings)
+                .on_hover_text(s.nav_settings_tooltip);
+        if std::mem::take(&mut self.settings_open) {
+            egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&preferences));
+        }
+        self.preferences_menu(&preferences);
+    }
+
+    /// Linha de navegação de 28 px, com ícone accent, rótulo e contagem simples.
+    fn nav_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: Tab,
+        label: &str,
+        icon: design::NavIcon,
+        index: usize,
+        count: usize,
+    ) -> egui::Response {
+        let colors = design::palette(ui.ctx());
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+        let selected = self.tab == tab;
+        let hover = ui.ctx().animate_bool_with_time(
+            response.id.with("nav_hover"),
+            response.hovered(),
+            0.12,
+        );
+        let fill = if selected {
+            colors.selection
+        } else {
+            Color32::TRANSPARENT.lerp_to_gamma(colors.control_hover, hover)
+        };
+        ui.painter().rect_filled(rect, 8.0, fill);
+        design::focus_ring(ui, &response, rect, 8);
+        design::line_icon_in(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                rect.left_center() + egui::vec2(16.0, 0.0),
+                egui::Vec2::splat(16.0),
+            ),
+            icon,
+            colors.accent,
+        );
+        ui.painter().text(
+            rect.left_center() + egui::vec2(32.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            if selected {
+                design::semibold_font(design::TextRole::Body.size())
+            } else {
+                design::font(design::TextRole::Body)
+            },
+            colors.text,
+        );
+        if count > 0 {
+            ui.painter().text(
+                rect.right_center() - egui::vec2(8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                count.to_string(),
+                design::semibold_font(design::TextRole::Callout.size()),
+                colors.secondary,
+            );
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+        });
+        if response.clicked() {
+            let changed = self.tab != tab;
+            self.tab = tab;
+            self.selected = None;
+            if tab != Tab::Explore {
+                self.search_due = None;
+            }
+            if changed && tab == Tab::Explore && !self.query.trim().is_empty() {
+                self.search();
+            }
+        }
+        response
+            .on_hover_text(format!("{label}  Ctrl+{index}"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Coluna de conteúdo: tudo o que aparece à direita da barra lateral.
+    fn content(&mut self, ui: &mut egui::Ui) {
+        let s = self.s();
+        if let Some(package) = self.selected.clone() {
+            self.package_page(ui, &package);
+            return;
+        }
+        if self.tab == Tab::Maintenance {
+            self.maintenance_page(ui);
+            return;
+        }
+        if self.tab == Tab::News {
+            self.news_page(ui);
+            return;
+        }
+        if self.tab == Tab::Installed {
+            self.installed_page(ui);
+            return;
+        }
+        if self.tab == Tab::Updates {
+            self.updates_page(ui);
+            return;
+        }
+        let browsing = self.tab == Tab::Explore && self.query.trim().is_empty();
+        let loading = match self.tab {
+            Tab::Explore => self.searching || self.search_due.is_some(),
+            Tab::Installed => self.installed_loading,
+            Tab::Updates => self.updates_loading,
+            Tab::News => self.news_loading,
+            Tab::Categories => self.catalog_loading,
+            Tab::Maintenance => self.maintenance_loading,
+        };
+        let query = self.query.to_lowercase();
+        let groups = if matches!(self.tab, Tab::Categories) || browsing {
+            Vec::new()
+        } else {
+            let source = match self.tab {
+                Tab::Explore => &self.results,
+                Tab::Installed => &self.installed,
+                _ => &self.updates,
+            };
+            let indices: Vec<usize> = source
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    (self.tab != Tab::Installed || self.all || p.is_app)
+                        && (self.tab == Tab::Explore
+                            || query.is_empty()
+                            || format!("{} {} {}", p.name, p.display_name, p.description)
+                                .to_lowercase()
+                                .contains(&query))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            package_groups(source, &indices)
+        };
+        let category_title = match self.collection.as_deref() {
+            Some(id) => self.lang.category_title(id),
+            None => s.all_applications,
+        };
+        let filtered = !query.is_empty();
+        let title = match self.tab {
+            Tab::Explore if browsing => s.title_explore,
+            Tab::Explore => s.title_search_results,
+            Tab::Installed => s.title_installed,
+            Tab::Updates => s.title_updates,
+            Tab::News => s.title_news,
+            Tab::Categories => s.title_categories,
+            Tab::Maintenance => s.title_maintenance,
+        };
+        let n = groups.len();
+        let subtitle = match self.tab {
+            Tab::Explore if browsing => s.subtitle_explore.to_owned(),
+            Tab::Explore if loading => {
+                format!("{} “{}”", s.searching, self.query.trim())
+            }
+            Tab::Explore => format!(
+                "{} · “{}”",
+                plural(n, s.result_one, s.result_many),
+                self.query.trim()
+            ),
+            _ if loading => s.loading.to_owned(),
+            Tab::Installed if self.all => plural(n, s.package_one, s.package_many),
+            Tab::Installed => plural(n, s.app_one, s.app_many),
+            Tab::Updates if n == 0 && !filtered => s.up_to_date.to_owned(),
+            Tab::Updates if n == 1 => s.one_update_available.to_owned(),
+            Tab::Updates => format!("{n} {}", s.updates_available_suffix),
+            Tab::Maintenance => s.subtitle_maintenance.to_owned(),
+            Tab::News => s.subtitle_news.to_owned(),
+            Tab::Categories => format!(
+                "{} · {}",
+                category_title,
+                plural(
+                    category_indices(&self.catalog, self.collection.as_deref()).len(),
+                    s.app_one,
+                    s.app_many
+                )
+            ),
+        };
+        let tab = self.tab;
+        page_header(ui, title, &subtitle, |ui| match tab {
+            Tab::Updates => {
+                let upgrade = Operation::Upgrade;
+                if design::pill_tone(
+                    ui,
+                    s.update_all,
+                    self.allowed(&upgrade) && !self.updates_loading && !self.updates.is_empty(),
+                    design::Tone::Primary,
+                    110.0,
+                )
+                .clicked()
+                {
+                    self.ask(upgrade);
+                }
+                if self.capabilities.as_ref().is_some_and(|c| c.checkupdates) {
+                    let refresh = design::pill_tone(
+                        ui,
+                        s.check_updates,
+                        !self.running && !self.updates_loading,
+                        design::Tone::Secondary,
+                        0.0,
+                    );
+                    if refresh.on_hover_text(s.check_updates_tooltip).clicked() {
+                        self.refresh_updates();
+                    }
+                } else {
+                    let sync = Operation::SyncRepositories;
+                    if design::pill_tone(
+                        ui,
+                        s.sync_repos,
+                        self.allowed(&sync) && !self.installed_loading && !self.updates_loading,
+                        design::Tone::Secondary,
+                        0.0,
+                    )
+                    .on_hover_text(s.sync_repos_tooltip)
+                    .clicked()
+                    {
+                        self.ask(sync);
+                    }
+                }
+            }
+            Tab::Installed => {
+                if design::pill_tone(
+                    ui,
+                    s.reload,
+                    !self.running && !self.installed_loading && !self.updates_loading,
+                    design::Tone::Secondary,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.refresh();
+                }
+                ui.add_space(8.0);
+                design::toggle(ui, &mut self.all, s.system_packages_toggle)
+                    .on_hover_text(s.system_packages_tooltip);
+            }
+            _ => {}
+        });
+        if self.tab == Tab::Updates {
+            self.news_notice(ui);
+        }
+        if browsing {
+            self.explore(ui);
+            return;
+        }
+        if self.tab == Tab::Categories {
+            // Linha de fichas de 28 px; a caixa fixa evita o espaçamento extra
+            // que o layout com quebra deixa depois da última linha.
+            let chips = ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), CHIP_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    if design::chip(ui, s.all_chip, self.collection.is_none()).clicked() {
+                        self.collection = None;
+                    }
+                    for collection in catalog::CATEGORY_DEFINITIONS {
+                        if category_indices(&self.catalog, Some(collection.id)).is_empty() {
+                            continue;
+                        }
+                        if design::chip(
+                            ui,
+                            self.lang.category_title(collection.id),
+                            self.collection.as_deref() == Some(collection.id),
+                        )
+                        .clicked()
+                        {
+                            self.collection = Some(collection.id.into());
+                        }
+                    }
+                },
+            );
+            // A linha de fichas deixa o espaçamento entre itens atrás de si;
+            // o mosaico começa 16 px abaixo da última linha.
+            let trailing = ui.cursor().min.y - chips.response.rect.bottom();
+            ui.add_space((16.0 - trailing).max(0.0));
+        }
+        if let Some(error) = &self.error {
+            design::callout(ui, design::Notice::Error, error);
+            ui.add_space(10.0);
+        }
+        if loading {
+            design::loading_state(ui, s.loading);
+            return;
+        }
+        if self.tab == Tab::Categories {
+            let indices = category_indices(&self.catalog, self.collection.as_deref());
+            if indices.is_empty() {
+                self.catalog_state(
+                    ui,
+                    design::NavIcon::Categories,
+                    s.empty_category_title,
+                    s.empty_category_body,
+                );
+                return;
+            }
+            let columns = columns(ui.available_width());
+            let rows = indices.len().div_ceil(columns);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show_rows(ui, TILE_HEIGHT, rows, |ui, range| {
+                    let start = range.start * columns;
+                    let end = (range.end * columns).min(indices.len());
+                    self.catalog_grid(ui, &indices[start..end], "category", range.end >= rows);
+                });
+            return;
+        }
+        if self.tab == Tab::Explore {
+            self.search_results(ui, &groups);
+            return;
+        }
+        if groups.is_empty() {
+            let (icon, title, message) = match self.tab {
+                Tab::Explore => (
+                    design::NavIcon::Search,
+                    s.empty_filter_title,
+                    if self.aur {
+                        s.empty_search_aur_body
+                    } else {
+                        s.empty_search_no_aur_body
+                    },
+                ),
+                _ if filtered => (
+                    design::NavIcon::Search,
+                    s.empty_filter_title,
+                    s.empty_filter_body,
+                ),
+                Tab::Updates if self.error.is_none() => {
+                    (design::NavIcon::Check, s.up_to_date, s.empty_updates_body)
+                }
+                Tab::Updates => (
+                    design::NavIcon::Updates,
+                    s.updates_error_title,
+                    s.updates_error_body,
+                ),
+                _ => (
+                    design::NavIcon::Installed,
+                    s.empty_installed_title,
+                    s.empty_installed_body,
+                ),
+            };
+            design::empty_state(ui, icon, title, message);
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 6.0;
+        egui::ScrollArea::vertical()
+            .id_salt(("package_list", self.tab as u8))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for group in &groups {
+                    let packages: Vec<Package> = group
+                        .iter()
+                        .map(|&index| {
+                            match self.tab {
+                                Tab::Explore => &self.results[index],
+                                Tab::Installed => &self.installed[index],
+                                _ => &self.updates[index],
+                            }
+                            .clone()
+                        })
+                        .collect();
+                    if packages.len() == 1 {
+                        self.package_row(ui, &packages[0], true);
+                    } else {
+                        self.package_repository_group(ui, &packages);
+                    }
+                }
+                ui.add_space(20.0);
+            });
+    }
+}
+
+/// Altura das linhas das listas de Instalados e Atualizações.
+const APP_ROW_HEIGHT: f32 = 60.0;
+/// Recuo do separador: 14 px de margem, 36 px do ícone e 12 px de respiro.
+const APP_ROW_INSET: f32 = 62.0;
+/// Respiro entre a coluna de texto e o bloco da direita.
+const APP_ROW_GAP: f32 = 12.0;
+/// Recuo extra das linhas de uma origem dentro do grupo de repositórios.
+const APP_ROW_NEST: f32 = 16.0;
+/// Espaço que o nome e a descrição da linha sempre mantêm à esquerda.
+const APP_ROW_TEXT_MIN: f32 = 200.0;
+
+/// A versão à direita só aparece quando sobra espaço para o texto da linha.
+fn version_fits(available: f32, action_width: f32, version_width: f32) -> bool {
+    action_width + APP_ROW_GAP + version_width <= available - APP_ROW_TEXT_MIN
+}
+
+/// De qual lista vem a linha: muda a versão e a ação mostradas à direita.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppRowKind {
+    Installed,
+    Update,
+}
+
+impl AppRowKind {
+    /// Sal separado por lista, para as mesmas linhas não dividirem ids.
+    fn salt(self) -> u8 {
+        match self {
+            Self::Installed => 0,
+            Self::Update => 1,
+        }
+    }
+}
+
+/// O que a cápsula da linha faz quando é clicada.
+enum RowActionKind {
+    Ask(Box<Operation>),
+    Launch(String),
+}
+
+/// Cápsula da linha, já com o estado medido antes de desenhar.
+struct RowAction {
+    label: &'static str,
+    button: design::ButtonKind,
+    enabled: bool,
+    kind: RowActionKind,
+}
+
+impl RowAction {
+    fn width(&self, ui: &egui::Ui) -> f32 {
+        design::Button::new(self.label)
+            .small()
+            .kind(self.button)
+            .width(ui)
+    }
+
+    fn show(&self, ui: &mut egui::Ui) -> bool {
+        design::Button::new(self.label)
+            .small()
+            .kind(self.button)
+            .enabled(self.enabled)
+            .show(ui)
+            .clicked()
+    }
+}
+
+impl Store {
+    /// Instalados: uma lista agrupada de linhas de 60 px, com as ações da
+    /// página em botões de ícone e as opções da lista num popover.
+    fn installed_page(&mut self, ui: &mut egui::Ui) {
+        let s = self.s();
+        // Espaçamento vertical explícito, como no protótipo.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let query = self.query.to_lowercase();
+        let indices: Vec<usize> = self
+            .installed
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| (self.all || package.is_app) && package_matches(package, &query))
+            .map(|(index, _)| index)
+            .collect();
+        let groups = package_groups(&self.installed, &indices);
+        let count = groups.len();
+        let subtitle = if self.installed_loading {
+            s.loading.to_owned()
+        } else if self.all {
+            plural(count, s.package_one, s.package_many)
+        } else {
+            plural(count, s.app_one, s.app_many)
+        };
+        let mut options = None;
+        let mut reload = false;
+        page_header(ui, s.title_installed, &subtitle, |ui| {
+            reload = design::bordered_icon_button(ui, design::NavIcon::Updates, s.reload_tooltip)
+                .clicked();
+            options = Some(design::bordered_icon_button(
+                ui,
+                design::NavIcon::Sliders,
+                s.installed_options,
+            ));
+        });
+        if let Some(button) = options {
+            self.installed_options(&button);
+        }
+        if reload {
+            self.refresh();
+        }
+        if let Some(error) = &self.error {
+            design::callout(ui, design::Notice::Error, error);
+            ui.add_space(10.0);
+        }
+        if self.installed_loading {
+            centered_loader(ui);
+            return;
+        }
+        if groups.is_empty() {
+            if query.is_empty() {
+                design::empty_state(
+                    ui,
+                    design::NavIcon::Installed,
+                    s.empty_installed_title,
+                    s.empty_installed_body,
+                );
+            } else {
+                design::empty_state(
+                    ui,
+                    design::NavIcon::Search,
+                    s.empty_filter_title,
+                    s.empty_filter_body,
+                );
+            }
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("installed_list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                design::group(ui, |ui| {
+                    let total = groups.len();
+                    for (position, group) in groups.iter().enumerate() {
+                        let last = position + 1 == total;
+                        self.installed_group(ui, group, last);
+                    }
+                });
+                ui.add_space(20.0);
+            });
+    }
+
+    /// Um nome vindo de um repositório vira uma linha; vindo de vários, um
+    /// cabeçalho que abre as origens, como antes.
+    fn installed_group(&mut self, ui: &mut egui::Ui, group: &[usize], last: bool) {
+        if group.len() == 1 {
+            let package = self.installed[group[0]].clone();
+            self.app_row(ui, &package, last, AppRowKind::Installed, 0.0);
+            return;
+        }
+        self.repository_row(ui, group, last);
+    }
+
+    /// Cabeçalho de um nome disponível em mais de um repositório.
+    fn repository_row(&mut self, ui: &mut egui::Ui, group: &[usize], last: bool) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let first = self.installed[group[0]].clone();
+        let name = first.name.clone();
+        let open = self.expanded_packages.contains(&name);
+        let count = format!("{} {}", group.len(), s.repo_available_many);
+        let count_width = ui
+            .painter()
+            .layout_no_wrap(
+                count.clone(),
+                design::font(design::TextRole::Callout),
+                colors.secondary,
+            )
+            .size()
+            .x;
+        let chevron_width = 20.0;
+        let (response, ()) = design::clickable_row(
+            ui,
+            ("repository_row", &name),
+            APP_ROW_HEIGHT,
+            APP_ROW_INSET,
+            last && !open,
+            |ui| {
+                design::app_icon_static(ui, &first, 36.0);
+                let text_width =
+                    (ui.available_width() - count_width - chevron_width - APP_ROW_GAP * 2.0)
+                        .max(60.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(text_width, 34.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add(
+                            egui::Label::new(design::headline(display_name(&first), 13.0))
+                                .truncate()
+                                .selectable(false),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                design::text(design::TextRole::Callout, tagline(&first))
+                                    .color(colors.secondary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = APP_ROW_GAP;
+                    let (rect, _) = ui
+                        .allocate_exact_size(egui::vec2(chevron_width, 20.0), egui::Sense::hover());
+                    let openness = ui
+                        .ctx()
+                        .animate_bool_responsive(ui.id().with("repository_open"), open);
+                    design::chevron(ui.painter(), rect.center(), 13.0, openness, colors.tertiary);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&count)
+                                .size(design::TextRole::Callout.size())
+                                .color(colors.secondary),
+                        )
+                        .selectable(false),
+                    );
+                });
+            },
+        );
+        if response.clicked() {
+            if open {
+                self.expanded_packages.remove(&name);
+            } else {
+                self.expanded_packages.insert(name);
+            }
+            ui.ctx().request_repaint();
+        }
+        if open {
+            let total = group.len();
+            for (position, &index) in group.iter().enumerate() {
+                let package = self.installed[index].clone();
+                let last = last && position + 1 == total;
+                self.app_row(ui, &package, last, AppRowKind::Installed, APP_ROW_NEST);
+            }
+        }
+    }
+
+    /// Popover do botão de opções: as escolhas secundárias da lista.
+    fn installed_options(&mut self, button: &egui::Response) {
+        let s = self.s();
+        let ctx = button.ctx.clone();
+        egui::Popup::menu(button)
+            .align(egui::RectAlign::BOTTOM_END)
+            .gap(6.0)
+            .frame(
+                egui::Frame::popup(&ctx.style_of(ctx.theme()))
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(|ui| {
+                ui.set_width(236.0);
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                design::switch_row(
+                    ui,
+                    &mut self.all,
+                    s.system_packages_toggle,
+                    s.system_packages_tooltip,
+                );
+            });
+    }
+
+    /// Linha de 60 px das listas de Instalados e Atualizações.
+    fn app_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        package: &Package,
+        last: bool,
+        kind: AppRowKind,
+        indent: f32,
+    ) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        let name = display_name(package).to_owned();
+        let summary = tagline(package).to_owned();
+        let installed = package
+            .installed_version
+            .clone()
+            .or_else(|| self.installed_versions.get(&package.name).cloned());
+        let action = self.row_action(package, kind);
+        let tag = match kind {
+            AppRowKind::Installed => Some(match &package.source {
+                Source::Aur => (s.aur_label.to_owned(), true),
+                Source::Official(repo) => (repo.clone(), false),
+                Source::Local => (s.source_external.to_owned(), false),
+            }),
+            AppRowKind::Update => None,
+        };
+        let tag_width = tag
+            .as_ref()
+            .map_or(0.0, |(text, _)| design::tag_width(ui, text));
+        let action_width = action.as_ref().map_or(0.0, |action| action.width(ui));
+        // Em janelas estreitas a versão cede lugar ao nome e à ação; nas
+        // atualizações fica antes só a versão nova e, se nem ela couber,
+        // nenhuma.
+        let mut version_job = match kind {
+            AppRowKind::Installed => installed
+                .as_ref()
+                .map(|version| single_version_job(version, colors.secondary)),
+            AppRowKind::Update => Some(version_delta(package, &colors)),
+        };
+        let job_width = |job: &egui::text::LayoutJob| ui.painter().layout_job(job.clone()).size().x;
+        let available = ui.available_width();
+        let mut version_width = version_job.as_ref().map_or(0.0, job_width);
+        if kind == AppRowKind::Update && !version_fits(available, action_width, version_width) {
+            let short = single_version_job(&package.version, colors.text);
+            version_width = job_width(&short);
+            version_job = Some(short);
+        }
+        let show_version =
+            version_job.is_some() && version_fits(available, action_width, version_width);
+        let trailing = if show_version {
+            action_width + APP_ROW_GAP + version_width
+        } else {
+            action_width
+        };
+        let mut clicked_action = false;
+        let (response, ()) = design::clickable_row(
+            ui,
+            ("app_row", update_key(package), kind.salt()),
+            APP_ROW_HEIGHT,
+            APP_ROW_INSET + indent,
+            last,
+            |ui| {
+                if indent > 0.0 {
+                    ui.add_space(indent);
+                }
+                design::app_icon_static(ui, package, 36.0);
+                let text_width = (ui.available_width() - trailing - APP_ROW_GAP).max(60.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(text_width, 34.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            // O nome ocupa a largura natural, truncando quando o
+                            // espaço reservado para a etiqueta acaba.
+                            let name_width = ui
+                                .painter()
+                                .layout_no_wrap(
+                                    name.clone(),
+                                    design::semibold_font(13.0),
+                                    colors.text,
+                                )
+                                .size()
+                                .x
+                                .min((text_width - tag_width - 8.0).max(24.0));
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(name_width, 17.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(design::headline(&name, 13.0))
+                                            .truncate()
+                                            .selectable(false),
+                                    );
+                                },
+                            );
+                            if let Some((text, aur)) = &tag {
+                                if *aur {
+                                    design::tag(ui, text, design::Notice::Warning)
+                                        .on_hover_text(s.aur_community_desc);
+                                } else {
+                                    design::neutral_tag(ui, text);
+                                }
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                design::text(design::TextRole::Callout, &summary)
+                                    .color(colors.secondary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = APP_ROW_GAP;
+                    if let Some(action) = &action {
+                        clicked_action = action.show(ui);
+                    }
+                    if !show_version {
+                        return;
+                    }
+                    if let Some(job) = version_job.as_ref() {
+                        let galley = ui.painter().layout_job(job.clone());
+                        let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                        ui.painter().galley(rect.min, galley, colors.text);
+                    }
+                });
+            },
+        );
+        if clicked_action {
+            if let Some(action) = action {
+                match action.kind {
+                    RowActionKind::Ask(operation) => self.ask(*operation),
+                    RowActionKind::Launch(desktop_file) => self.launch(&desktop_file),
+                }
+            }
+        } else if response.clicked() {
+            self.open_package(package.clone());
+        }
+    }
+
+    /// Cápsula da linha: atualizar quando há versão nova, senão abrir o
+    /// aplicativo instalado, senão remover.
+    fn row_action(&self, package: &Package, kind: AppRowKind) -> Option<RowAction> {
+        let s = self.s();
+        if let Some(update) = self.available_update(package).cloned() {
+            let operation = Operation::Update(update);
+            let enabled = self.allowed(&operation);
+            return Some(RowAction {
+                label: s.update,
+                button: design::ButtonKind::Secondary,
+                enabled,
+                kind: RowActionKind::Ask(Box::new(operation)),
+            });
+        }
+        if kind == AppRowKind::Update {
+            let operation = Operation::Update(package.clone());
+            let enabled = self.allowed(&operation);
+            return Some(RowAction {
+                label: s.update,
+                button: design::ButtonKind::Secondary,
+                enabled,
+                kind: RowActionKind::Ask(Box::new(operation)),
+            });
+        }
+        if let Some(desktop_file) = package.desktop_file.clone() {
+            return Some(RowAction {
+                label: s.open,
+                button: design::ButtonKind::Neutral,
+                enabled: true,
+                kind: RowActionKind::Launch(desktop_file),
+            });
+        }
+        let operation = Operation::Remove(package.clone());
+        let enabled = self.allowed(&operation);
+        Some(RowAction {
+            label: s.remove,
+            button: design::ButtonKind::Destructive,
+            enabled,
+            kind: RowActionKind::Ask(Box::new(operation)),
+        })
+    }
+
+    /// Atualizações: aviso das notícias do Arch, um grupo por origem e o
+    /// comando que a atualização completa executa no terminal.
+    fn updates_page(&mut self, ui: &mut egui::Ui) {
+        let s = self.s();
+        // Espaçamento vertical explícito, como no protótipo.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let query = self.query.to_lowercase();
+        let filtered = !query.is_empty();
+        let mut official = Vec::new();
+        let mut aur = Vec::new();
+        for (index, package) in self.updates.iter().enumerate() {
+            if !package_matches(package, &query) {
+                continue;
+            }
+            if matches!(package.source, Source::Aur) {
+                aur.push(index);
+            } else {
+                official.push(index);
+            }
+        }
+        let count = official.len() + aur.len();
+        let subtitle = if self.updates_loading {
+            s.loading.to_owned()
+        } else if count == 0 && !filtered {
+            s.up_to_date.to_owned()
+        } else if count == 1 {
+            s.one_update_available.to_owned()
+        } else {
+            format!("{count} {}", s.updates_available_suffix)
+        };
+        let mut check = false;
+        let mut sync = false;
+        let mut update_all = false;
+        page_header(ui, s.title_updates, &subtitle, |ui| {
+            let upgrade = Operation::Upgrade;
+            update_all = design::Button::new(s.update_all)
+                .kind(design::ButtonKind::Primary)
+                .enabled(
+                    self.allowed(&upgrade) && !self.updates_loading && !self.updates.is_empty(),
+                )
+                .show(ui)
+                .clicked();
+            let checkupdates = self
+                .capabilities
+                .as_ref()
+                .is_some_and(|capabilities| capabilities.checkupdates);
+            let tooltip = if checkupdates {
+                s.check_updates_tooltip
+            } else {
+                s.sync_repos_tooltip
+            };
+            let ready = !self.updates_loading && !self.running;
+            let clicked =
+                design::bordered_icon_button(ui, design::NavIcon::Updates, tooltip).clicked();
+            if checkupdates {
+                check = clicked && ready;
+            } else {
+                sync = clicked && ready && self.allowed(&Operation::SyncRepositories);
+            }
+        });
+        if check {
+            self.refresh_updates();
+        }
+        if sync {
+            self.ask(Operation::SyncRepositories);
+        }
+        if update_all {
+            self.ask(Operation::Upgrade);
+        }
+        if let Some(error) = &self.error {
+            design::callout(ui, design::Notice::Error, error);
+            ui.add_space(10.0);
+        }
+        if self.updates_loading {
+            centered_loader(ui);
+            return;
+        }
+        self.news_notice(ui);
+        if count == 0 {
+            if filtered {
+                design::empty_state(
+                    ui,
+                    design::NavIcon::Search,
+                    s.empty_filter_title,
+                    s.empty_filter_body,
+                );
+            } else if self.error.is_some() {
+                design::empty_state(
+                    ui,
+                    design::NavIcon::Updates,
+                    s.updates_error_title,
+                    s.updates_error_body,
+                );
+            } else {
+                design::empty_state_tinted(
+                    ui,
+                    design::NavIcon::Check,
+                    design::Tint::Green,
+                    s.up_to_date,
+                    s.empty_updates_body,
+                );
+            }
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("updates_list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut drawn = 0;
+                for (title, list) in [(s.official_repositories, &official), (s.aur_label, &aur)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    if drawn > 0 {
+                        ui.add_space(20.0);
+                    }
+                    drawn += 1;
+                    design::group_label(
+                        ui,
+                        title,
+                        &plural(list.len(), s.package_one, s.package_many),
+                    );
+                    design::group(ui, |ui| {
+                        let total = list.len();
+                        for (position, &index) in list.iter().enumerate() {
+                            let package = self.updates[index].clone();
+                            self.app_row(
+                                ui,
+                                &package,
+                                position + 1 == total,
+                                AppRowKind::Update,
+                                0.0,
+                            );
+                        }
+                    });
+                }
+                ui.add_space(7.0);
+                if let Some(command) =
+                    backend::operation_command_line(&Operation::Upgrade, &self.config)
+                {
+                    updates_caption(ui, &command, s);
+                }
+                ui.add_space(20.0);
+            });
+    }
+}
+
+/// Filtro das listas: nome, nome de exibição ou descrição.
+fn package_matches(package: &Package, query: &str) -> bool {
+    query.is_empty()
+        || format!(
+            "{} {} {}",
+            package.name, package.display_name, package.description
+        )
+        .to_lowercase()
+        .contains(query)
+}
+
+/// Uma versão só, na fonte monoespaçada.
+fn single_version_job(version: &str, color: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        version,
+        0.0,
+        egui::TextFormat {
+            font_id: design::font(design::TextRole::Mono),
+            color,
+            ..Default::default()
+        },
+    );
+    job
+}
+
+/// Versão instalada em `secondary`, seta em `tertiary` e a nova em `label`.
+fn version_delta(package: &Package, colors: &design::Palette) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat {
+        font_id: design::font(design::TextRole::Mono),
+        color,
+        ..Default::default()
+    };
+    if let Some(version) = &package.installed_version {
+        job.append(version, 0.0, format(colors.secondary));
+        job.append(" → ", 0.0, format(colors.tertiary));
+    }
+    job.append(&package.version, 0.0, format(colors.text));
+    job
+}
+
+/// Legenda sob a lista de atualizações com o comando que o terminal executa.
+fn updates_caption(ui: &mut egui::Ui, command: &str, s: &i18n::Strings) {
+    let colors = design::palette(ui.ctx());
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+    design::symbol(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0 + 6.5, rect.center().y),
+            egui::vec2(13.0, 13.0),
+        ),
+        design::NavIcon::Terminal,
+        colors.tertiary,
+    );
+    let mut job = egui::text::LayoutJob::default();
+    let caption = || egui::TextFormat {
+        font_id: design::font(design::TextRole::Caption),
+        color: colors.tertiary,
+        ..Default::default()
+    };
+    job.append(s.updates_run_prefix, 0.0, caption());
+    job.append(" ", 0.0, caption());
+    job.append(
+        command,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::monospace(11.0),
+            color: colors.tertiary,
+            ..Default::default()
+        },
+    );
+    job.append(" ", 0.0, caption());
+    job.append(s.updates_run_suffix, 0.0, caption());
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 14.0 + 19.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        colors.tertiary,
+    );
 }
 
 struct Confirmation {
@@ -3801,14 +5698,14 @@ fn relative_day_label(lang: Lang, timestamp: i64, today: (i64, u32, u32)) -> Str
     lang.relative_day(i18n::date_of_timestamp(timestamp), today)
 }
 
-/// Data curta seguida do dia relativo, sem repetir a mesma data em notícias antigas.
+/// Data por extenso seguida do dia relativo, sem repetir a mesma data.
 fn news_meta_label(lang: Lang, timestamp: i64, today: (i64, u32, u32)) -> String {
-    let date = short_date_label(lang, timestamp, today);
-    let relative = relative_day_label(lang, timestamp, today);
-    if date == relative {
+    let (year, month, day) = i18n::date_of_timestamp(timestamp);
+    let date = lang.long_date(year, month, day);
+    if relative_day_label(lang, timestamp, today) == short_date_label(lang, timestamp, today) {
         date
     } else {
-        format!("{date} · {relative}")
+        format!("{date} · {}", relative_day_label(lang, timestamp, today))
     }
 }
 
@@ -3832,6 +5729,60 @@ fn news_matches(item: &news::NewsItem, query: &str) -> bool {
     haystack.to_lowercase().contains(query)
 }
 
+/// Mede um texto com altura de linha fixa e limite de linhas, como o
+/// `lineHeight` e o corte de linhas do protótipo.
+fn news_galley(
+    ui: &egui::Ui,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    wrap: f32,
+    line_height: f32,
+    max_rows: usize,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping {
+            max_width: wrap,
+            max_rows,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        },
+        ..Default::default()
+    };
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color,
+            line_height: Some(line_height),
+            ..Default::default()
+        },
+    );
+    ui.painter().layout_job(job)
+}
+
+/// Desenha uma linha de texto centrada numa caixa de `line_height` pontos,
+/// como o `line-height` do protótipo.
+fn paint_text_line(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    left: f32,
+    top: f32,
+    line_height: f32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let at = egui::pos2(left, top + (line_height - galley.size().y) * 0.5);
+    painter.galley(at, galley, color);
+}
+
+/// Id estável de uma linha da lista de notícias, usado também pelas setas.
+fn news_row_id(link: &str) -> egui::Id {
+    egui::Id::new(("news_row", link))
+}
+
 /// Article body: paragraphs, hanging list items and command blocks.
 fn news_article(
     ui: &mut egui::Ui,
@@ -3839,61 +5790,94 @@ fn news_article(
     s: &i18n::Strings,
     open: &mut Option<String>,
 ) {
-    let colors = design::palette(ui.ctx());
+    ui.spacing_mut().item_spacing.y = 0.0;
     if item.body.is_empty() {
         if !item.summary.is_empty() {
-            ui.add(
-                egui::Label::new(RichText::new(&item.summary).size(13.5).color(colors.text))
-                    .wrap()
-                    .selectable(true),
-            );
+            let summary = [news::NewsSpan {
+                text: item.summary.clone(),
+                ..news::NewsSpan::default()
+            }];
+            news_wrapped(ui, &summary, open);
         }
         return;
     }
-    ui.spacing_mut().item_spacing.y = 0.0;
     for (index, block) in item.body.iter().enumerate() {
-        if index > 0 {
-            let tight = matches!(
-                (&item.body[index - 1], block),
-                (news::NewsBlock::ListItem(_), news::NewsBlock::ListItem(_))
-            );
-            ui.add_space(if tight { 4.0 } else { 10.0 });
-        }
+        // As margens do protótipo: 12 px depois de um parágrafo, 4 px entre
+        // itens da mesma lista e 14 px depois da lista. Cada linha do corpo
+        // ocupa exatamente 20 px, então a conta fecha sem compensações.
+        let space = match index.checked_sub(1).map(|index| &item.body[index]) {
+            None => 0.0,
+            Some(news::NewsBlock::Paragraph(_)) => 12.0,
+            Some(news::NewsBlock::ListItem(_)) => {
+                if matches!(block, news::NewsBlock::ListItem(_)) {
+                    4.0
+                } else {
+                    14.0
+                }
+            }
+            Some(news::NewsBlock::Code(_)) => 0.0,
+        };
+        ui.add_space(space);
         match block {
-            news::NewsBlock::Paragraph(spans) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    news_spans(ui, spans, open);
-                });
-            }
-            news::NewsBlock::ListItem(spans) => {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
-                    ui.painter().text(
-                        egui::pos2(rect.left(), rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "•",
-                        egui::FontId::proportional(13.5),
-                        colors.secondary,
-                    );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                news_spans(ui, spans, open);
-                            });
-                        },
-                    );
-                });
-            }
+            news::NewsBlock::Paragraph(spans) => news_wrapped(ui, spans, open),
+            news::NewsBlock::ListItem(spans) => news_list_block(ui, spans, open),
             news::NewsBlock::Code(code) => {
-                design::code_block(ui, ("news_code", index), code, s.copy, s.copied);
+                design::code_block_reading(ui, ("news_code", index), code, s.copy, s.copied);
             }
         }
+    }
+}
+
+/// O protótipo centraliza o texto na caixa de 20 px de cada linha e o egui
+/// alinha o texto ao topo da caixa: a diferença desce o bloco e volta no fim,
+/// para as margens entre os blocos continuarem as do protótipo.
+fn news_line_shift(ui: &egui::Ui) -> f32 {
+    let row = ui.fonts_mut(|fonts| fonts.row_height(&design::font(design::TextRole::Body)));
+    (NEWS_BODY_LINE - row).max(0.0)
+}
+
+/// Bloco de texto do artigo: cada linha ocupa os 20 px do corpo.
+fn news_wrapped(ui: &mut egui::Ui, spans: &[news::NewsSpan], open: &mut Option<String>) {
+    let shift = news_line_shift(ui);
+    ui.add_space(shift);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        news_spans(ui, spans, open);
+    });
+    ui.add_space(-shift);
+}
+
+/// Item de lista do artigo, com o marcador no recuo de 20 px do protótipo.
+fn news_list_block(ui: &mut egui::Ui, spans: &[news::NewsSpan], open: &mut Option<String>) {
+    let colors = design::palette(ui.ctx());
+    let shift = news_line_shift(ui);
+    // O marcador não entra na altura da linha: quem manda é o texto, para o
+    // item ocupar exatamente as linhas de 20 px do protótipo.
+    let mut bullet: Option<egui::Pos2> = None;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(NEWS_LIST_INDENT, 0.0), egui::Sense::hover());
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| news_wrapped(ui, spans, open),
+        );
+        // O disco fica no centro da primeira caixa de linha, como o marcador
+        // do navegador, e não segue a altura da fonte. O disco do egui fica
+        // meio pixel acima do centro pedido: daí o ajuste de 1 px.
+        bullet = Some(egui::pos2(
+            rect.left() + NEWS_BULLET_CENTER,
+            rect.top() + NEWS_BODY_LINE * 0.5 + 1.0,
+        ));
+    });
+    // A linha do texto carrega a meia entrelinha da primeira linha; o item
+    // devolve essa metade para ocupar apenas as linhas de 20 px.
+    ui.add_space(-shift);
+    if let Some(center) = bullet {
+        ui.painter()
+            .circle_filled(center, NEWS_BULLET_RADIUS, colors.text);
     }
 }
 
@@ -3904,18 +5888,24 @@ fn news_spans(ui: &mut egui::Ui, spans: &[news::NewsSpan], open: &mut Option<Str
         if span.text.is_empty() {
             continue;
         }
-        let mut text = RichText::new(&span.text).size(13.5).color(colors.text);
-        if span.code {
-            text = text.monospace().size(12.5).background_color(colors.control);
-        } else if span.strong {
-            text = text.font(design::bold_font(13.5));
+        // Código no meio do texto: chip mono com respiro, na mesma linha.
+        if span.code && span.link.is_none() {
+            design::inline_code(ui, &span.text, NEWS_BODY_LINE);
+            continue;
+        }
+        let mut text = RichText::new(&span.text)
+            .size(13.0)
+            .line_height(Some(NEWS_BODY_LINE))
+            .color(colors.text);
+        if span.strong {
+            text = text.font(design::semibold_font(13.0));
         }
         if span.emphasis {
             text = text.italics();
         }
         match &span.link {
             Some(url) => {
-                let link = ui.add(egui::Link::new(text.color(colors.blue)));
+                let link = ui.add(egui::Link::new(text.color(colors.accent_text)));
                 if link.clicked() {
                     *open = Some(url.clone());
                 }
@@ -3927,171 +5917,534 @@ fn news_spans(ui: &mut egui::Ui, spans: &[news::NewsSpan], open: &mut Option<Str
         }
     }
 }
-
 /// Título de seção com link opcional "Ver todos"; devolve se o link foi clicado.
 fn section_header(ui: &mut egui::Ui, title: &str, see_all: bool, label: &str) -> bool {
     let mut clicked = false;
-    ui.horizontal(|ui| {
-        ui.label(design::heading(title, 20.0));
-        if see_all {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                clicked = ui
-                    .link(
-                        RichText::new(label)
-                            .size(13.0)
-                            .color(design::palette(ui.ctx()).blue),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked();
-            });
-        }
-    });
-    ui.add_space(4.0);
+    // A linha do título tem 24 px no protótipo, a altura de lineHeight do
+    // title2. Sem a caixa fixa, as seções encolhem 1 px de cada vez.
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), SECTION_HEADER_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.label(design::heading(title, design::TextRole::Title2.size()));
+            if see_all {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    clicked = ui
+                        .link(
+                            RichText::new(label)
+                                .size(design::TextRole::Body.size())
+                                .color(design::palette(ui.ctx()).accent_text),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
+                });
+            }
+        },
+    );
+    ui.add_space(10.0);
     clicked
 }
-/// Bloco agrupado de metadados em uma ou duas faixas separadas por divisória horizontal.
-fn metadata_rows_card(ui: &mut egui::Ui, row1: &[(&str, String)], row2: &[(&str, String)]) {
-    let colors = design::palette(ui.ctx());
-    let row_height = 66.0;
-    let rows = if row2.is_empty() { 1 } else { 2 };
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_height * rows as f32),
-        egui::Sense::hover(),
-    );
-    ui.painter().rect_filled(rect, 12.0, colors.card);
-    let first_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), row_height));
-    draw_metadata_row(ui, first_rect, row1, colors);
-    if !row2.is_empty() {
-        let split_y = rect.top() + row_height;
-        ui.painter().hline(
-            rect.x_range().shrink(16.0),
-            split_y,
-            egui::Stroke::new(1.0, colors.separator),
-        );
-        let second_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), split_y),
-            egui::vec2(rect.width(), row_height),
-        );
-        draw_metadata_row(ui, second_rect, row2, colors);
+/// Traço que marca um dado que ainda não chegou do backend.
+const MISSING_VALUE: &str = "-";
+
+/// Coluna da faixa de informações do aplicativo. `optional` marca o dado
+/// secundário que sai da faixa quando a janela fica estreita.
+struct StatColumn {
+    label: &'static str,
+    value: String,
+    sub: String,
+    optional: bool,
+}
+
+/// Ação pedida pela página do pacote, aplicada depois de desenhar.
+enum PageAction {
+    Ask(Box<Operation>),
+    Queue,
+    OpenLink(String),
+    Launch(String),
+}
+
+/// Colunas da faixa de informações, só com dados reais: versão, tamanho,
+/// origem, licença e data, trocando origem e licença por votos e popularidade
+/// nos pacotes do AUR. O que ainda não chegou do backend fica como traço.
+fn info_columns(
+    package: &Package,
+    details: Option<&PackageDetails>,
+    update: Option<&Package>,
+    lang: Lang,
+    s: &i18n::Strings,
+) -> Vec<StatColumn> {
+    let available = match &package.source {
+        Source::Local => package.version.clone(),
+        _ => update.map_or_else(|| package.version.clone(), |update| update.version.clone()),
+    };
+    let version_sub = package
+        .installed_version
+        .clone()
+        .filter(|installed| *installed != available)
+        .map(|installed| format!("{installed} {}", s.stat_installed))
+        .unwrap_or_default();
+    let mut columns = vec![
+        StatColumn {
+            label: s.stat_version,
+            value: available,
+            sub: version_sub,
+            optional: false,
+        },
+        StatColumn {
+            label: s.stat_size,
+            value: details
+                .and_then(|details| details.installed_size.clone())
+                .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+            // O tamanho de download leva o rótulo junto para não ficar ambíguo.
+            sub: details
+                .and_then(|details| details.download_size.clone())
+                .map(|size| format!("{size} {}", s.stat_download))
+                .unwrap_or_default(),
+            optional: false,
+        },
+    ];
+    match &package.source {
+        Source::Aur => {
+            let aur = details.and_then(|details| details.aur.as_ref());
+            columns.push(StatColumn {
+                label: s.aur_votes,
+                value: aur
+                    .map(|aur| aur.num_votes.to_string())
+                    .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+                sub: String::new(),
+                optional: false,
+            });
+            columns.push(StatColumn {
+                label: s.aur_popularity,
+                value: aur
+                    .map(|aur| format!("{:.2}", aur.popularity))
+                    .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+                sub: String::new(),
+                optional: true,
+            });
+        }
+        Source::Official(repo) => {
+            columns.push(StatColumn {
+                label: s.stat_repository,
+                value: repo.clone(),
+                sub: s.source_official.to_owned(),
+                optional: false,
+            });
+            columns.push(license_column(details, s));
+        }
+        Source::Local => {
+            columns.push(StatColumn {
+                label: s.stat_repository,
+                value: "local".to_owned(),
+                sub: s.source_external.to_owned(),
+                optional: false,
+            });
+            columns.push(license_column(details, s));
+        }
+    }
+    let updated = details.and_then(|details| {
+        details
+            .aur
+            .as_ref()
+            .and_then(|aur| aur.last_modified.map(i18n::date_of_timestamp))
+            .or_else(|| details.build_date.as_deref().and_then(parse_build_date))
+    });
+    let (value, sub) = match updated {
+        Some((year, month, day)) => (lang.short_date(year, month, day, false), year.to_string()),
+        // Formato desconhecido: a data aparece como o backend a mandou.
+        None => (
+            details
+                .and_then(|details| details.build_date.clone())
+                .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+            String::new(),
+        ),
+    };
+    columns.push(StatColumn {
+        label: s.stat_updated,
+        value,
+        sub,
+        optional: false,
+    });
+    columns
+}
+
+/// Coluna de licença: a primeira licença e quantas outras existem.
+fn license_column(details: Option<&PackageDetails>, s: &i18n::Strings) -> StatColumn {
+    let licenses = details
+        .map(|details| details.licenses.clone())
+        .unwrap_or_default();
+    let sub = if licenses.len() > 1 {
+        s.stat_license_more
+            .replace("{n}", &(licenses.len() - 1).to_string())
+    } else {
+        String::new()
+    };
+    StatColumn {
+        label: s.stat_license,
+        value: licenses
+            .first()
+            .cloned()
+            .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+        sub,
+        optional: true,
     }
 }
 
-fn draw_metadata_row(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    items: &[(&str, String)],
-    colors: design::Palette,
-) {
-    if items.is_empty() {
-        return;
+/// Colunas que cabem na faixa: numa janela estreita a coluna opcional (licença
+/// ou popularidade) sai antes de o valor ser cortado. As demais ficam, porque
+/// versão, tamanho, origem e data são o que a página precisa mostrar.
+fn fitted_columns(columns: &[StatColumn], width: f32) -> Vec<&StatColumn> {
+    let mut shown: Vec<&StatColumn> = columns.iter().collect();
+    while shown.len() > 3 && width / (shown.len() as f32) < STAT_MIN_COLUMN_WIDTH {
+        match shown.iter().rposition(|column| column.optional) {
+            Some(index) => shown.remove(index),
+            None => break,
+        };
     }
-    let desired: Vec<f32> = items
-        .iter()
-        .map(|(label, value)| {
-            let label_w = ui
-                .painter()
-                .layout_no_wrap((*label).into(), design::bold_font(10.5), colors.secondary)
-                .size()
-                .x;
-            let value_w = ui
-                .painter()
-                .layout_no_wrap(value.into(), egui::FontId::proportional(13.5), colors.text)
-                .size()
-                .x;
-            label_w.max(value_w) + 32.0
-        })
-        .collect();
-    let total_desired: f32 = desired.iter().sum();
-    let widths: Vec<f32> = if total_desired <= rect.width() {
-        let extra = (rect.width() - total_desired) / items.len() as f32;
-        desired.iter().map(|w| w + extra).collect()
-    } else {
-        let floor = (rect.width() / items.len() as f32).min(90.0);
-        let flex_total: f32 = desired.iter().map(|w| (w - floor).max(0.0)).sum();
-        let remaining = (rect.width() - floor * items.len() as f32).max(0.0);
-        desired
-            .iter()
-            .map(|w| {
-                if flex_total > 0.0 {
-                    floor + remaining * ((w - floor).max(0.0) / flex_total)
-                } else {
-                    rect.width() / items.len() as f32
-                }
-            })
-            .collect()
-    };
-    let mut x = rect.left();
-    for (index, ((label, value), width)) in items.iter().zip(widths).enumerate() {
-        let column =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
-        x += width;
+    shown
+}
+
+/// Faixa de informações entre dois fios, com colunas iguais separadas por fios
+/// verticais: rótulo em captionStrong, valor de 17 px e a linha de apoio.
+fn info_strip(ui: &mut egui::Ui, columns: &[StatColumn]) {
+    let colors = design::palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), INFO_STRIP_HEIGHT),
+        egui::Sense::hover(),
+    );
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top(),
+        egui::Stroke::new(1.0, colors.separator),
+    );
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 1.0,
+        egui::Stroke::new(1.0, colors.separator),
+    );
+    let columns = fitted_columns(columns, rect.width());
+    let width = rect.width() / columns.len().max(1) as f32;
+    let inner = (width - STAT_SIDE_PADDING * 2.0).max(1.0);
+    for (index, column) in columns.iter().enumerate() {
+        let left = rect.left() + width * index as f32;
         if index > 0 {
             ui.painter().vline(
-                column.left(),
-                column.y_range().shrink(15.0),
+                left,
+                rect.y_range(),
                 egui::Stroke::new(1.0, colors.separator),
             );
         }
-        let mut cell = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(column.shrink2(egui::vec2(16.0, 13.0)))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
+        let x = left + STAT_SIDE_PADDING;
+        let top = rect.top() + 1.0 + 14.0;
+        stat_line(
+            ui,
+            ui.id().with((index, "label")),
+            x,
+            top,
+            13.0,
+            inner,
+            &column.label.to_uppercase(),
+            design::font(design::TextRole::CaptionStrong),
+            colors.tertiary,
+            None,
         );
-        cell.spacing_mut().item_spacing.y = 3.0;
-        cell.add(
-            egui::Label::new(
-                RichText::new(*label)
-                    .size(10.5)
-                    .strong()
-                    .color(colors.secondary),
-            )
-            .selectable(false),
+        stat_line(
+            ui,
+            ui.id().with((index, "value")),
+            x,
+            top + 17.0,
+            22.0,
+            inner,
+            &column.value,
+            design::semibold_font(17.0),
+            colors.secondary,
+            Some(11.0),
         );
-        cell.add(egui::Label::new(RichText::new(value).size(13.5)).truncate())
-            .on_hover_text(value);
+        stat_line(
+            ui,
+            ui.id().with((index, "sub")),
+            x,
+            top + 41.0,
+            14.0,
+            inner,
+            &column.sub,
+            design::font(design::TextRole::Caption),
+            colors.secondary,
+            // A linha de apoio encolhe até 10 px antes de ser cortada.
+            Some(10.0),
+        );
     }
 }
 
-/// Consolidated AUR security and status notice card on the package page.
-fn aur_notice_card(ui: &mut egui::Ui, aur: Option<&AurInfo>, s: &i18n::Strings) {
-    let colors = design::palette(ui.ctx());
-    let out_of_date = aur.is_some_and(|info| info.out_of_date.is_some());
-    let orphaned = aur.is_some_and(|info| info.maintainer.is_none());
-    if !out_of_date && !orphaned {
-        design::callout(ui, design::Notice::Warning, s.aur_warning_notice);
+/// Texto centralizado numa faixa de linha de altura fixa, com reticências e,
+/// quando `min_size` é pedido, com a fonte encolhida até o texto caber; abaixo
+/// do tamanho mínimo o valor é cortado e a dica mostra o texto inteiro.
+#[allow(clippy::too_many_arguments)]
+fn stat_line(
+    ui: &egui::Ui,
+    id: egui::Id,
+    left: f32,
+    top: f32,
+    line_height: f32,
+    width: f32,
+    text: &str,
+    mut font: egui::FontId,
+    color: Color32,
+    min_size: Option<f32>,
+) {
+    if text.is_empty() {
         return;
     }
-    design::callout_with(ui, design::Notice::Warning, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.add(
-            egui::Label::new(
-                RichText::new(s.aur_warning_notice)
-                    .size(13.0)
-                    .color(colors.text),
-            )
-            .wrap(),
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-            if out_of_date {
-                design::outlined_tag(ui, s.aur_tag_out_of_date, design::Notice::Warning);
-            }
-            if orphaned {
-                design::outlined_tag(ui, s.aur_tag_orphan, design::Notice::Warning);
-            }
-        });
-        let detail = match (out_of_date, orphaned) {
-            (true, true) => format!("{} {}", s.aur_out_of_date_warning, s.aur_orphan_warning),
-            (true, false) => s.aur_out_of_date_warning.to_owned(),
-            (false, true) => s.aur_orphan_warning.to_owned(),
-            (false, false) => String::new(),
-        };
-        if !detail.is_empty() {
-            ui.add(egui::Label::new(RichText::new(detail).size(12.5).color(colors.text)).wrap());
+    let original = text;
+    let fits = |text: &str, font: &egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), color)
+            .size()
+            .x
+            <= width
+    };
+    let mut text = original.to_owned();
+    let mut elided = false;
+    if let Some(min) = min_size {
+        while font.size > min && !fits(&text, &font) {
+            font.size -= 0.5;
         }
-    });
+        if !fits(&text, &font) {
+            text = elide(ui, &text, font.clone(), width);
+            elided = true;
+        }
+    }
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text,
+        0.0,
+        egui::text::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let size = galley.size();
+    let x = left + (width - size.x).max(0.0) * 0.5;
+    let y = top + (line_height - size.y) * 0.5;
+    ui.painter().galley(egui::pos2(x, y), galley, color);
+    if elided {
+        let line = egui::Rect::from_min_size(egui::pos2(x, y), size);
+        ui.interact(line, id, egui::Sense::hover())
+            .on_hover_text(original);
+    }
 }
-const HEADER_HEIGHT: f32 = 56.0;
+
+/// Título de uma seção do corpo de uma página, com a caixa de linha de 24 px
+/// do protótipo para os blocos seguintes caírem sempre na mesma altura.
+fn section_title(ui: &mut egui::Ui, title: &str) {
+    let colors = design::palette(ui.ctx());
+    let width = ui.available_width();
+    let job = row_text(
+        title,
+        design::font(design::TextRole::Title2),
+        colors.text,
+        24.0,
+        1,
+        width,
+    );
+    ui.add(
+        egui::Label::new(egui::WidgetText::Galley(ui.painter().layout_job(job))).selectable(false),
+    );
+}
+
+/// Valor de uma linha da coluna de informação, com a caixa de linha de 18 px
+/// do protótipo e quebra nos espaços.
+fn info_value(ui: &mut egui::Ui, text: &str, font: egui::FontId) {
+    let colors = design::palette(ui.ctx());
+    let width = ui.available_width();
+    let job = row_text(text, font, colors.text, 18.0, usize::MAX, width);
+    ui.add(
+        egui::Label::new(egui::WidgetText::Galley(ui.painter().layout_job(job))).selectable(true),
+    );
+}
+
+/// Ação de um menu de contexto, em linha de 28 px e com a cor do tom.
+fn action_menu_row(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
+    let colors = design::palette(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    let fill = if response.hovered() {
+        colors.control_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        design::font(design::TextRole::Body),
+        color,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Selo de dependência opcional já instalada: risco verde e rótulo.
+fn dependency_installed(ui: &mut egui::Ui, label: &str) {
+    let colors = design::palette(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        design::font(design::TextRole::Callout),
+        colors.green_text,
+    );
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(17.0 + galley.size().x, 24.0),
+        egui::Sense::hover(),
+    );
+    design::line_icon_in(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 6.5, rect.center().y),
+            egui::Vec2::splat(13.0),
+        ),
+        design::NavIcon::Check,
+        colors.green_text,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 17.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        colors.green_text,
+    );
+}
+
+/// Valor monoespaçado que quebra linha, para nomes de pacotes e comandos.
+fn mono_value(ui: &mut egui::Ui, text: &str) {
+    info_value(ui, text, design::font(design::TextRole::Mono));
+}
+
+/// Linha da coluna de informação: rótulo em caption sobre o valor, com o fio
+/// separador do protótipo entre as linhas.
+fn info_row(ui: &mut egui::Ui, key: &str, last: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let colors = design::palette(ui.ctx());
+    let width = ui.available_width();
+    let block = ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.add_space(8.0);
+        let (key_rect, _) = ui.allocate_exact_size(egui::vec2(width, 14.0), egui::Sense::hover());
+        let galley = ui.painter().layout_no_wrap(
+            key.to_owned(),
+            design::font(design::TextRole::Caption),
+            colors.secondary,
+        );
+        ui.painter().galley(
+            egui::pos2(key_rect.left(), key_rect.center().y - galley.size().y * 0.5),
+            galley,
+            colors.secondary,
+        );
+        ui.add_space(1.0);
+        add(ui);
+        ui.add_space(8.0);
+    });
+    let rect = block.response.rect;
+    if !last {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            egui::Stroke::new(1.0, colors.separator),
+        );
+    }
+}
+
+/// Encurta `text` com reticências até caber em `width`.
+fn elide(ui: &egui::Ui, text: &str, font: egui::FontId, width: f32) -> String {
+    let measure = |candidate: &str| {
+        ui.painter()
+            .layout_no_wrap(candidate.to_owned(), font.clone(), Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    if measure(text) <= width {
+        return text.to_owned();
+    }
+    let mut shortened: Vec<char> = text.chars().collect();
+    while !shortened.is_empty() {
+        shortened.pop();
+        let mut candidate: String = shortened.iter().collect();
+        candidate.push('…');
+        if measure(&candidate) <= width {
+            return candidate;
+        }
+    }
+    String::new()
+}
+
+/// Data de construção em ano, mês e dia. Aceita a data ISO e o formato do
+/// pacman, `Tue 21 Nov 2023`.
+fn parse_build_date(raw: &str) -> Option<(i64, u32, u32)> {
+    if let Some(date) = i18n::parse_iso_date(raw) {
+        return Some(date);
+    }
+    let (mut day, mut month, mut year) = (None, None, None);
+    for token in raw.split_whitespace() {
+        let word = token.trim_end_matches('.');
+        if let Some(found) =
+            (1..=12u32).find(|month| Lang::En.month_name(*month).eq_ignore_ascii_case(word))
+        {
+            month = Some(found);
+            continue;
+        }
+        let Ok(number) = word.parse::<u32>() else {
+            continue;
+        };
+        match word.len() {
+            4 => year = Some(i64::from(number)),
+            1 | 2 => day = Some(number),
+            _ => {}
+        }
+    }
+    match (year, month, day) {
+        (Some(year), Some(month), Some(day)) if (1..=31).contains(&day) => Some((year, month, day)),
+        _ => None,
+    }
+}
+
+/// Avisos do AUR abaixo da faixa de informações: pacotes da comunidade sem
+/// revisão oficial e, quando existirem, os sinalizadores do AUR.
+fn aur_notice_card(ui: &mut egui::Ui, aur: Option<&AurInfo>, s: &i18n::Strings) {
+    design::callout(ui, design::Notice::Warning, s.aur_warning_notice);
+    let Some(aur) = aur else {
+        return;
+    };
+    if aur.out_of_date.is_some() {
+        ui.add_space(8.0);
+        design::callout(ui, design::Notice::Warning, s.aur_out_of_date_warning);
+    }
+    if aur.maintainer.is_none() {
+        ui.add_space(8.0);
+        design::callout(ui, design::Notice::Warning, s.aur_orphan_warning);
+    }
+}
+const HEADER_HEIGHT: f32 = 52.0;
+/// Altura da linha do título de seção, o lineHeight do title2.
+const SECTION_HEADER_HEIGHT: f32 = 24.0;
+/// Altura de uma ficha de categoria, igual à das cápsulas.
+const CHIP_HEIGHT: f32 = 28.0;
+const TILE_HEIGHT: f32 = 76.0;
+const TILE_GAP: f32 = 24.0;
+/// Caixa da cápsula de um tile, alinhada à direita.
+const TILE_ACTION_WIDTH: f32 = 160.0;
+const SEARCH_ROW_HEIGHT: f32 = 60.0;
+/// Espaço reservado à direita das linhas de resultado: versão, cápsula e a
+/// ficha da fila, que só aparece no hover.
+const SEARCH_ROW_ACTIONS: f32 = 160.0;
+/// Espaço reservado na linha do nome para a etiqueta de origem.
+const SEARCH_ROW_TAG: f32 = 84.0;
 /// Título grande à esquerda, subtítulo e ações alinhadas à direita.
 fn page_header(
     ui: &mut egui::Ui,
@@ -4099,6 +6452,7 @@ fn page_header(
     subtitle: &str,
     actions: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
+    let colors = design::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), HEADER_HEIGHT),
         egui::Sense::hover(),
@@ -4109,24 +6463,31 @@ fn page_header(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     text.spacing_mut().item_spacing.y = 2.0;
-    text.add(egui::Label::new(design::heading(title, 28.0)).selectable(false));
+    text.add(egui::Label::new(design::text(design::TextRole::LargeTitle, title)).selectable(false));
+    // A Inter precisa de 2 px a mais para o subtítulo cair na linha do protótipo.
+    text.add_space(2.0);
     text.add(
         egui::Label::new(
             RichText::new(subtitle)
-                .size(13.0)
-                .color(design::palette(ui.ctx()).secondary),
+                .size(design::TextRole::Body.size())
+                .color(colors.secondary),
         )
         .truncate()
         .selectable(false),
     );
+    // As ações ficam numa caixa de 32 px alinhada ao topo do título.
+    let actions_rect =
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + 32.0));
     let mut actions_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(actions_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     actions_ui.spacing_mut().item_spacing.x = 8.0;
     actions(&mut actions_ui);
-    ui.add_space(18.0);
+    // O espaçamento entre itens entra antes do próximo widget: desconta-o
+    // para o bloco seguinte começar 20 px abaixo do cabeçalho, como no protótipo.
+    ui.add_space((20.0 - ui.spacing().item_spacing.y).max(0.0));
     rect
 }
 fn centered_loader(ui: &mut egui::Ui) -> egui::Rect {
@@ -4204,10 +6565,12 @@ fn row_text_line(
         .add(egui::Label::new(egui::WidgetText::Galley(galley)).selectable(false))
         .on_hover_text(text);
 }
+/// Colunas do mosaico: 3 a partir de 900 px de largura útil e 2 abaixo disso,
+/// como no protótipo. Em janelas estreitas, uma coluna evita tiles apertados.
 fn columns(width: f32) -> usize {
-    if width >= 960.0 {
+    if width >= 900.0 {
         3
-    } else if width >= 600.0 {
+    } else if width >= 520.0 {
         2
     } else {
         1
@@ -4361,6 +6724,15 @@ fn demo_capabilities() -> Capabilities {
         terminals: vec!["kitty".into(), "foot".into()],
     }
 }
+/// A prévia não herda o que o usuário leu, deixou aberto ou escolheu para a
+/// máquina (terminal e auxiliar do AUR), para abrir igual em qualquer máquina e
+/// não mostrar a configuração real do usuário.
+fn discard_user_config(config: &mut config::Config) {
+    config.news_read.clear();
+    config.maintenance_open.clear();
+    config.terminal = None;
+    config.aur_helper = None;
+}
 fn theme_preference(setting: config::ThemeSetting) -> egui::ThemePreference {
     match setting {
         config::ThemeSetting::Light => egui::ThemePreference::Light,
@@ -4369,141 +6741,256 @@ fn theme_preference(setting: config::ThemeSetting) -> egui::ThemePreference {
     }
 }
 /// Small heading that separates the groups inside a popup menu.
-fn menu_section(ui: &mut egui::Ui, label: &str, divider: bool) {
+/// Linha de 40 px do popover de ajustes: rótulo à esquerda, controle de 168 px
+/// à direita e o fio separador do protótipo.
+fn settings_field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     let colors = design::palette(ui.ctx());
-    if divider {
-        ui.add_space(5.0);
-        let y = ui.cursor().top();
-        ui.painter().hline(
-            ui.available_rect_before_wrap().x_range().shrink(8.0),
-            y,
-            egui::Stroke::new(1.0, colors.separator),
-        );
-        ui.add_space(6.0);
-    } else {
-        ui.add_space(4.0);
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(label)
-                .size(11.0)
-                .strong()
-                .color(colors.secondary),
-        );
-    });
-    ui.add_space(2.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        design::font(design::TextRole::Body),
+        colors.text,
+    );
+    let mut control = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("settings_field", label))
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(rect.right() - 180.0, rect.top() + 8.0),
+                egui::pos2(rect.right() - 12.0, rect.bottom() - 8.0),
+            ))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    add(&mut control);
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.bottom() - 1.0),
+            egui::vec2(rect.width(), 1.0),
+        ),
+        0.0,
+        colors.separator,
+    );
 }
-/// Queue indicator in the sidebar, with the number of queued packages.
-fn queue_button(ui: &mut egui::Ui, count: usize, s: &i18n::Strings) -> egui::Response {
+
+/// Última linha do popover de ajustes: valor à direita, chevron e menu próprio.
+fn settings_menu_row(ui: &mut egui::Ui, label: &str, value: &str) -> egui::Response {
     let colors = design::palette(ui.ctx());
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
     let hover =
         ui.ctx()
-            .animate_bool_with_time(response.id.with("queue_hover"), response.hovered(), 0.12);
-    let rest = colors.accent_soft.gamma_multiply(0.55);
-    ui.painter()
-        .rect_filled(rect, 8.0, rest.lerp_to_gamma(colors.accent_soft, hover));
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(10.0, 8.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12);
+    if hover > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            0.0,
+            colors.sheet.lerp_to_gamma(colors.control_hover, hover),
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        design::font(design::TextRole::Body),
+        colors.text,
     );
-    child.visuals_mut().override_text_color = Some(colors.blue);
-    child.spacing_mut().item_spacing.x = 11.0;
-    design::line_icon(&mut child, design::NavIcon::Queue, 17.0);
-    child.add(
-        egui::Label::new(RichText::new(s.queue_label).size(14.0).color(colors.text))
-            .selectable(false),
+    ui.painter().text(
+        egui::pos2(rect.right() - 28.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        value,
+        design::font(design::TextRole::Body),
+        colors.secondary,
     );
-    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        design::badge(ui, &count.to_string(), true);
-    });
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, s.queue_label));
+    design::line_icon_in(
+        ui.painter(),
+        Rect::from_center_size(
+            egui::pos2(rect.right() - 18.0, rect.center().y),
+            egui::vec2(12.0, 12.0),
+        ),
+        design::NavIcon::ChevronDown,
+        colors.secondary,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
 /// One list inside the queue review modal, with an icon and remove button per package.
+/// Bloco da fila: rótulo do grupo e as linhas dos pacotes num grupo recuado.
 fn queue_section(ui: &mut egui::Ui, title: &str, packages: &mut Vec<Package>, s: &i18n::Strings) {
+    if packages.is_empty() {
+        return;
+    }
     let colors = design::palette(ui.ctx());
-    ui.label(
-        RichText::new(title)
-            .size(11.0)
-            .strong()
-            .color(colors.secondary),
+    design::group_label(
+        ui,
+        title,
+        &plural(packages.len(), s.package_one, s.package_many),
     );
-    ui.add_space(4.0);
     let mut dropped = None;
-    egui::Frame::new()
-        .fill(colors.card)
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (index, package) in packages.iter().enumerate() {
-                if index > 0 {
-                    let y = ui.cursor().top();
-                    ui.painter().hline(
-                        ui.available_rect_before_wrap().x_range(),
-                        y,
-                        egui::Stroke::new(1.0, colors.separator),
-                    );
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+    design::group(ui, |ui| {
+        let total = packages.len();
+        for (position, package) in packages.iter().enumerate() {
+            design::row(
+                ui,
+                ("queue_row", &package.name, position),
+                44.0,
+                42.0,
+                position + 1 == total,
+                |ui| {
                     design::app_icon_static(ui, package, 28.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&package.display_name).size(13.0).strong(),
-                            )
-                            .truncate(),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                source_label(&package.source, s),
-                                package.version
-                            ))
-                            .size(11.5)
-                            .color(colors.secondary),
-                        );
-                    });
+                    let text_width = (ui.available_width() - 24.0 - APP_ROW_GAP).max(60.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(text_width, 33.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(design::headline(&package.display_name, 13.0))
+                                    .truncate()
+                                    .selectable(false),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        source_label(&package.source, s),
+                                        package.version
+                                    ))
+                                    .size(design::TextRole::Callout.size())
+                                    .color(colors.secondary),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        },
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if design::remove_icon_button(ui, s.remove_from_queue).clicked() {
                             dropped = Some(package.name.clone());
                         }
                     });
-                });
-                ui.add_space(6.0);
-            }
-        });
+                },
+            );
+        }
+    });
+    ui.add_space(12.0);
     if let Some(name) = dropped {
         packages.retain(|package| package.name != name);
     }
 }
-/// Rounded square with a line icon, used by the non package confirmations.
-fn modal_icon(ui: &mut egui::Ui, colors: design::Palette, icon: design::NavIcon) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 14.0, colors.accent_soft);
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(
-            rect.center(),
-            egui::vec2(26.0, 26.0),
-        )),
-        |ui| {
-            ui.visuals_mut().override_text_color = Some(colors.blue);
-            design::line_icon(ui, icon, 26.0);
-        },
-    );
-    ui.add_space(6.0);
+/// Seção recolhível da manutenção: grupo arredondado, cabeçalho de 56 px e o
+/// corpo aberto logo abaixo, com a seta girando durante a animação.
+fn maintenance_section(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    open: bool,
+    expandable: bool,
+    header: impl FnOnce(&mut egui::Ui),
+    body: impl FnOnce(&mut egui::Ui),
+) -> design::Disclosure {
+    let colors = design::palette(ui.ctx());
+    egui::Frame::new()
+        .fill(colors.group)
+        .corner_radius(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // O divisor precisa encostar no cabeçalho: nada de espaço entre os
+            // dois. As linhas do corpo controlam o próprio espaçamento.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                id.with("body"),
+                open,
+            );
+            state.set_open(open);
+            let openness = if expandable {
+                state.openness(ui.ctx())
+            } else {
+                0.0
+            };
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), MAINTENANCE_HEADER_HEIGHT),
+                if expandable {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            let hover = ui.ctx().animate_bool_with_time(
+                id.with("header_hover"),
+                expandable && response.hovered(),
+                0.12,
+            );
+            if hover > 0.0 {
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius {
+                        nw: 12,
+                        ne: 12,
+                        sw: 0,
+                        se: 0,
+                    },
+                    colors.group.lerp_to_gamma(colors.group_hover, hover),
+                );
+            }
+            if openness > 0.0 {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + 14.0, rect.bottom() - 1.0),
+                        rect.right_bottom(),
+                    ),
+                    0.0,
+                    colors.separator,
+                );
+            }
+            let mut header_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(id.with("header"))
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + 14.0, rect.top()),
+                        egui::pos2(rect.right() - 14.0, rect.bottom()),
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            header_ui.style_mut().interaction.selectable_labels = false;
+            header(&mut header_ui);
+            if expandable {
+                design::chevron(
+                    ui.painter(),
+                    egui::pos2(rect.right() - 20.5, rect.center().y),
+                    10.0,
+                    openness,
+                    colors.tertiary,
+                );
+            }
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, label)
+            });
+            design::focus_ring(ui, &response, rect, 12);
+            let header = if expandable {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand)
+            } else {
+                response
+            };
+            let toggled = expandable && header.clicked();
+            if expandable {
+                state.set_open(open);
+                state.show_body_unindented(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_width(ui.available_width());
+                    body(ui);
+                });
+            }
+            design::Disclosure { toggled }
+        })
+        .inner
 }
-/// Cabeçalho de uma seção da manutenção: bloco de ícone, título e subtítulo à
-/// esquerda e o estado da seção à direita.
+
+/// Cabeçalho de uma seção da manutenção: bloco de ícone de 28 px, título e
+/// subtítulo à esquerda, o estado da seção e a seta à direita.
 fn maintenance_card_header(
     ui: &mut egui::Ui,
     icon: design::NavIcon,
@@ -4511,40 +6998,79 @@ fn maintenance_card_header(
     title: &str,
     subtitle: &str,
     status: design::Status,
+    chevron: bool,
 ) {
     let colors = design::palette(ui.ctx());
     let status_width = maintenance_status_width(ui, &status);
+    let trailing = status_width + if chevron { 25.0 } else { 0.0 };
     let block_height = text_block_height(
         ui,
         [
-            (title.to_owned(), design::bold_font(14.0), colors.text),
+            (
+                title.to_owned(),
+                design::font(design::TextRole::Headline),
+                colors.text,
+            ),
             (
                 subtitle.to_owned(),
-                egui::FontId::proportional(12.5),
+                design::font(design::TextRole::Callout),
                 colors.secondary,
             ),
         ],
         2.0,
     );
     ui.spacing_mut().item_spacing.x = 12.0;
-    design::icon_tile(ui, icon, tint, 32.0);
-    let text_width = (ui.available_width() - status_width - 12.0).max(120.0);
+    design::icon_tile(ui, icon, tint, 28.0);
+    let text_width = (ui.available_width() - trailing - 12.0).max(120.0);
     text_block_cell(ui, text_width, block_height, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.add(
-            egui::Label::new(design::heading(title, 14.0))
+            egui::Label::new(design::headline(title, 13.0))
                 .truncate()
                 .selectable(false),
         );
         ui.add(
-            egui::Label::new(RichText::new(subtitle).size(12.5).color(colors.secondary))
+            egui::Label::new(RichText::new(subtitle).size(12.0).color(colors.secondary))
                 .truncate()
                 .selectable(false),
         );
     });
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if chevron {
+            // Espaço reservado para a seta, que a seção desenha no cabeçalho.
+            ui.allocate_space(egui::vec2(13.0, 13.0));
+        }
         design::status_label(ui, status);
     });
+}
+
+/// Linha de um corpo aberto: altura mínima pedida, recuo de 54 px e separador
+/// que começa no mesmo ponto do texto, como no protótipo.
+fn section_row<R>(
+    ui: &mut egui::Ui,
+    min_height: f32,
+    separator: bool,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let colors = design::palette(ui.ctx());
+    if separator {
+        separator_line(ui, colors.separator, MAINTENANCE_ROW_INDENT);
+    }
+    let width = ui.available_width();
+    let top = ui.available_rect_before_wrap().min;
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                top + egui::vec2(MAINTENANCE_ROW_INDENT, 0.0),
+                egui::vec2(width - MAINTENANCE_ROW_INDENT - 14.0, min_height),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 8.0;
+    let result = add(&mut row);
+    let height = min_height.max(row.min_rect().height());
+    ui.advance_cursor_after_rect(egui::Rect::from_min_size(top, egui::vec2(width, height)));
+    result
 }
 
 /// Linha de altura fixa em que todas as células compartilham o mesmo centro
@@ -4618,7 +7144,7 @@ fn maintenance_status_width(ui: &egui::Ui, status: &design::Status) -> f32 {
         .painter()
         .layout_no_wrap(
             text.to_owned(),
-            egui::FontId::proportional(12.5),
+            design::font(design::TextRole::Callout),
             design::palette(ui.ctx()).secondary,
         )
         .size()
@@ -4652,6 +7178,224 @@ fn glyph_at(ui: &mut egui::Ui, rect: egui::Rect, icon: design::NavIcon, color: e
     design::line_icon(&mut child, icon, side);
 }
 
+/// Resumo do espaço recuperável: quanto é possível liberar, a barra com a
+/// divisão entre cache do pacman, cache do AUR e órfãos, e a legenda.
+fn reclaim_card(ui: &mut egui::Ui, amounts: [u64; 3], s: &i18n::Strings) {
+    let colors = design::palette(ui.ctx());
+    let total: u64 = amounts.iter().sum();
+    let callout = design::font(design::TextRole::Callout);
+    egui::Frame::new()
+        .fill(colors.group)
+        .corner_radius(12)
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 14,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            centered_row(ui, 17.0, |row| {
+                row.add(
+                    egui::Label::new(design::headline(s.maint_reclaim_title, 13.0))
+                        .selectable(false),
+                );
+                if total == 0 {
+                    return;
+                }
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    let job = mixed_line_job([
+                        (
+                            maintenance::format_bytes(total),
+                            design::semibold_font(12.0),
+                            colors.text,
+                        ),
+                        (" ".to_owned(), callout.clone(), colors.secondary),
+                        (
+                            s.maint_reclaim_summary.to_owned(),
+                            callout.clone(),
+                            colors.secondary,
+                        ),
+                    ]);
+                    let galley = row.painter().layout_job(job);
+                    let (rect, _) = row.allocate_exact_size(galley.size(), egui::Sense::hover());
+                    row.painter().galley(rect.min, galley, colors.secondary);
+                });
+            });
+            ui.add_space(8.0);
+            if total == 0 {
+                centered_row(ui, 16.0, |row| {
+                    design::status_label(row, design::Status::Success(s.maint_reclaim_clean));
+                });
+                return;
+            }
+            let (bar, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(bar, 4.0, colors.control);
+            let segments = reclaim_segments(amounts, bar.width());
+            let last = segments.len().saturating_sub(1);
+            let mut left = bar.left();
+            for (position, (index, width)) in segments.iter().enumerate() {
+                let right = if position == last {
+                    bar.right()
+                } else {
+                    left + width
+                };
+                let round_left = if position == 0 { 4 } else { 0 };
+                let round_right = if position == last { 4 } else { 0 };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(left, bar.top()),
+                        egui::pos2(right.max(left), bar.bottom()),
+                    ),
+                    egui::CornerRadius {
+                        nw: round_left,
+                        sw: round_left,
+                        ne: round_right,
+                        se: round_right,
+                    },
+                    reclaim_color(ui.ctx(), *index),
+                );
+                left = right + 2.0;
+            }
+            ui.add_space(8.0);
+            centered_row(ui, 14.0, |row| {
+                row.spacing_mut().item_spacing.x = 0.0;
+                let mut first = true;
+                for (index, label) in [
+                    s.maint_reclaim_pacman,
+                    s.maint_reclaim_aur,
+                    s.maint_reclaim_orphans,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if amounts[index] == 0 {
+                        continue;
+                    }
+                    if !first {
+                        row.add_space(16.0);
+                    }
+                    first = false;
+                    let (dot, _) =
+                        row.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    row.painter()
+                        .circle_filled(dot.center(), 4.0, reclaim_color(row.ctx(), index));
+                    row.add_space(5.0);
+                    row.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{label} {}",
+                                maintenance::format_bytes(amounts[index])
+                            ))
+                            .size(11.0)
+                            .color(colors.secondary),
+                        )
+                        .selectable(false),
+                    );
+                }
+            });
+        });
+}
+
+/// Cor de cada segmento da barra: cache do pacman, cache do AUR e órfãos.
+fn reclaim_color(ctx: &egui::Context, index: usize) -> egui::Color32 {
+    let tint = match index {
+        0 => design::Tint::Blue,
+        1 => design::Tint::Orange,
+        _ => design::Tint::Indigo,
+    };
+    design::tint_color(ctx, tint)
+}
+
+/// Larguras dos segmentos da barra, proporcionais aos valores. Segmentos com
+/// valor zero ficam de fora e cada um dos outros ocupa pelo menos 4 px, com
+/// 2 px entre eles.
+fn reclaim_segments(amounts: [u64; 3], width: f32) -> Vec<(usize, f32)> {
+    /// Folga entre dois segmentos.
+    const GAP: f32 = 2.0;
+    /// Largura mínima de um segmento que tenha valor.
+    const MIN: f32 = 4.0;
+    let mut open: Vec<usize> = (0..amounts.len())
+        .filter(|index| amounts[*index] > 0)
+        .collect();
+    if open.is_empty() || width <= 0.0 {
+        return Vec::new();
+    }
+    let gaps = GAP * (open.len() - 1) as f32;
+    let mut available = width - gaps;
+    if available < MIN * open.len() as f32 {
+        // A barra não comporta os mínimos: divide em partes iguais.
+        return open
+            .into_iter()
+            .map(|index| (index, width / amounts.len().max(1) as f32))
+            .collect();
+    }
+    let mut widths = Vec::new();
+    while !open.is_empty() {
+        let total: u64 = open.iter().map(|index| amounts[*index]).sum();
+        let smallest = *open
+            .iter()
+            .min_by_key(|index| amounts[**index])
+            .unwrap_or(&open[0]);
+        let share = available * amounts[smallest] as f32 / total as f32;
+        if share < MIN && available >= MIN * open.len() as f32 {
+            widths.push((smallest, MIN));
+            available -= MIN;
+            open.retain(|index| *index != smallest);
+            continue;
+        }
+        for index in &open {
+            widths.push((*index, available * amounts[*index] as f32 / total as f32));
+        }
+        break;
+    }
+    widths.sort_by_key(|(index, _)| *index);
+    widths
+}
+
+/// Uma linha de texto com fonte e cor próprias para cada trecho.
+fn mixed_line_job(
+    parts: impl IntoIterator<Item = (String, egui::FontId, egui::Color32)>,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (text, font, color) in parts {
+        job.append(
+            &text,
+            0.0,
+            egui::TextFormat {
+                font_id: font,
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+
+/// Comando que o aplicativo executa para remover estes órfãos, montado pelo
+/// próprio backend para não repetir a linha de comando em dois lugares.
+fn orphan_remove_command(names: &[String], config: &config::Config) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let commands = backend::operation_commands(&Operation::RemoveOrphans(names.to_vec()), config)
+        .unwrap_or_default();
+    commands
+        .into_iter()
+        .map(|(program, args)| {
+            let mut line = program;
+            for arg in args {
+                line.push(' ');
+                line.push_str(&arg);
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join(" && ")
+}
+
 /// Linha de ação do cache: título, explicação e a cápsula de limpar.
 fn cache_action_row(
     ui: &mut egui::Ui,
@@ -4662,66 +7406,69 @@ fn cache_action_row(
 ) -> bool {
     let colors = design::palette(ui.ctx());
     let mut clicked = false;
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 14,
-            top: 11,
-            bottom: 11,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let text_width = (ui.available_width() - 96.0).max(140.0);
-            let title_height = ui
-                .painter()
-                .layout_no_wrap(
-                    title.to_owned(),
-                    egui::FontId::proportional(13.5),
-                    colors.text,
+    section_row(ui, MAINTENANCE_ROW_HEIGHT, true, |row| {
+        let button_width = row
+            .painter()
+            .layout_no_wrap(clean.to_owned(), design::semibold_font(12.0), colors.text)
+            .size()
+            .x
+            + 24.0;
+        let text_width = (row.available_width() - button_width - 8.0).max(160.0);
+        let title_height = row
+            .painter()
+            .layout_no_wrap(
+                title.to_owned(),
+                design::font(design::TextRole::Body),
+                colors.text,
+            )
+            .size()
+            .y;
+        let description_height = row
+            .painter()
+            .layout(
+                description.to_owned(),
+                design::font(design::TextRole::Caption),
+                colors.secondary,
+                text_width,
+            )
+            .size()
+            .y;
+        let block_height = title_height + 2.0 + description_height;
+        text_block_cell(row, text_width, block_height, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(
+                egui::Label::new(RichText::new(title).size(13.0).color(colors.text))
+                    .truncate()
+                    .selectable(false),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(description)
+                        .size(11.0)
+                        .color(colors.secondary),
                 )
-                .size()
-                .y;
-            let description_height = ui
-                .painter()
-                .layout(
-                    description.to_owned(),
-                    egui::FontId::proportional(12.0),
-                    colors.secondary,
-                    text_width,
-                )
-                .size()
-                .y;
-            let block_height = title_height + 2.0 + description_height;
-            centered_row(ui, block_height.max(28.0), |row| {
-                row.spacing_mut().item_spacing.x = 12.0;
-                text_block_cell(row, text_width, block_height, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(
-                        egui::Label::new(RichText::new(title).size(13.5))
-                            .truncate()
-                            .selectable(false),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(description)
-                                .size(12.0)
-                                .color(colors.secondary),
-                        )
-                        .wrap()
-                        .selectable(false),
-                    );
-                });
-                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                    clicked = design::pill_tone(row, clean, enabled, design::Tone::Secondary, 84.0)
-                        .clicked();
-                });
-            });
+                .wrap()
+                .selectable(false),
+            );
         });
+        row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+            clicked = design::Button::new(clean)
+                .small()
+                .enabled(enabled)
+                .show(row)
+                .clicked();
+        });
+    });
     clicked
 }
 
 /// Linha do histórico: hora, glifo da ação, pacote e versões à direita.
-fn history_row(ui: &mut egui::Ui, entry: &maintenance::HistoryEntry, colors: &design::Palette) {
+fn history_row(
+    ui: &mut egui::Ui,
+    entry: &maintenance::HistoryEntry,
+    colors: &design::Palette,
+    separator: bool,
+) {
     let (icon, tint) = match entry.action {
         maintenance::HistoryAction::Installed => (design::NavIcon::Plus, design::Tint::Green),
         maintenance::HistoryAction::Upgraded => (design::NavIcon::ArrowUp, design::Tint::Blue),
@@ -4732,20 +7479,19 @@ fn history_row(ui: &mut egui::Ui, entry: &maintenance::HistoryEntry, colors: &de
         .painter()
         .layout_no_wrap(
             details.clone(),
-            egui::FontId::monospace(12.0),
+            egui::FontId::monospace(11.0),
             colors.secondary,
         )
         .size()
         .x;
-    centered_row(ui, 28.0, |row| {
-        row.spacing_mut().item_spacing.x = 10.0;
-        fixed_cell(row, 44.0, |cell| {
+    section_row(ui, MAINTENANCE_ROW_HEIGHT, separator, |row| {
+        fixed_cell(row, 34.0, |cell| {
             cell.add(
                 egui::Label::new(
                     RichText::new(&entry.time)
-                        .size(12.0)
                         .monospace()
-                        .color(colors.secondary),
+                        .size(11.0)
+                        .color(colors.tertiary),
                 )
                 .truncate()
                 .selectable(false),
@@ -4755,20 +7501,25 @@ fn history_row(ui: &mut egui::Ui, entry: &maintenance::HistoryEntry, colors: &de
         row.painter()
             .circle_filled(rect.center(), 8.0, design::tint_color(row.ctx(), tint));
         glyph_at(row, rect.shrink(3.0), icon, egui::Color32::WHITE);
-        let name_width = (row.available_width() - details_width - 12.0).max(80.0);
+        let name_width = (row.available_width() - details_width - 8.0).max(80.0);
         fixed_cell(row, name_width, |cell| {
             cell.add(
-                egui::Label::new(RichText::new(&entry.package).size(13.5))
-                    .truncate()
-                    .selectable(false),
+                egui::Label::new(
+                    RichText::new(&entry.package)
+                        .monospace()
+                        .size(12.0)
+                        .color(colors.text),
+                )
+                .truncate()
+                .selectable(false),
             );
         });
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             row.add(
                 egui::Label::new(
                     RichText::new(details)
-                        .size(12.0)
                         .monospace()
+                        .size(11.0)
                         .color(colors.secondary),
                 )
                 .truncate()
@@ -4779,26 +7530,6 @@ fn history_row(ui: &mut egui::Ui, entry: &maintenance::HistoryEntry, colors: &de
 }
 fn cache_total(cache: &maintenance::CacheStats) -> u64 {
     cache.pacman_bytes + cache.aur_bytes
-}
-/// `YYYY-MM-DD` from a Unix timestamp, without pulling in a date library.
-fn format_date(timestamp: i64) -> String {
-    let days = timestamp.div_euclid(86_400);
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_position = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_position + 2) / 5 + 1;
-    let month = if month_position < 10 {
-        month_position + 3
-    } else {
-        month_position - 9
-    };
-    let year = if month <= 2 { year + 1 } else { year };
-    format!("{year:04}-{month:02}-{day:02}")
 }
 /// Decodes a cached PNG screenshot into a texture the package page can draw.
 fn decode_screenshot(
@@ -5203,6 +7934,151 @@ mod tests {
             assert_eq!(bounds[0].width(), width);
         }
     }
+    /// A linha instalada mede 60 px: o corpo abre a página e a cápsula da
+    /// direita pede a operação, sem abrir o pacote.
+    #[test]
+    fn installed_rows_stand_sixty_tall_and_split_row_from_capsule() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.tab = Tab::Installed;
+        let package = store.demo_packages[1].clone();
+        store.updates = vec![package.clone()];
+        store.reindex_updates();
+        let frame = |store: &mut Store, events: Vec<egui::Event>| -> egui::Rect {
+            let mut row = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(700.0, 60.0)),
+                    ));
+                    store.app_row(&mut child, &package, true, AppRowKind::Installed, 0.0);
+                    row = child.min_rect();
+                },
+            );
+            output.textures_delta.clear();
+            row
+        };
+        let row = frame(&mut store, vec![]);
+        assert_eq!(row.height(), APP_ROW_HEIGHT);
+        let click = |store: &mut Store, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(
+                    store,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(&mut store, row.left_center() + egui::vec2(160.0, 0.0));
+        assert_eq!(
+            store
+                .selected
+                .as_ref()
+                .map(|selected| selected.name.clone()),
+            Some(package.name.clone()),
+            "the row body opens the app page"
+        );
+        assert!(store.confirm.is_none());
+        store.selected = None;
+        click(&mut store, row.right_center() - egui::vec2(30.0, 0.0));
+        assert!(
+            matches!(store.confirm, Some(Operation::Update(_))),
+            "the capsule asks for the update"
+        );
+        assert!(store.selected.is_none());
+    }
+
+    /// O botão de opções do cabeçalho abre o popover com o interruptor de
+    /// pacotes do sistema.
+    #[test]
+    fn installed_view_options_open_the_system_packages_switch() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.tab = Tab::Installed;
+        store.installed = store
+            .demo_packages
+            .iter()
+            .filter(|package| package.installed_version.is_some())
+            .cloned()
+            .collect();
+        let (texts, _) = render_positions(&ctx, vec![], |ui| store.installed_page(ui));
+        let switch = store.s().system_packages_toggle;
+        assert!(!shows(&texts, switch), "closed until asked: {texts:?}");
+        let target = egui::pos2(740.0, 26.0);
+        for pressed in [true, false] {
+            render_positions(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(target),
+                    egui::Event::PointerButton {
+                        pos: target,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                |ui| store.installed_page(ui),
+            );
+        }
+        let (texts, _) = render_positions(&ctx, vec![], |ui| store.installed_page(ui));
+        assert!(
+            shows(&texts, switch),
+            "the switch lives in the popover: {texts:?}"
+        );
+    }
+
+    /// A cápsula prefere a atualização, depois abrir o aplicativo e só então
+    /// remover, que é a única ação destrutiva.
+    #[test]
+    fn installed_row_actions_prefer_update_then_open_then_remove() {
+        let mut store = demo();
+        store.updates = vec![store.demo_packages[1].clone()];
+        store.reindex_updates();
+        let updated = store.row_action(&store.demo_packages[1], AppRowKind::Installed);
+        let updated = updated.expect("every row has an action");
+        assert!(matches!(
+            updated.kind,
+            RowActionKind::Ask(operation) if matches!(*operation, Operation::Update(_))
+        ));
+        assert!(updated.button == design::ButtonKind::Secondary);
+
+        let mut installed = store.demo_packages[7].clone();
+        assert!(installed.installed_version.is_some());
+        installed.desktop_file = Some("glibc.desktop".into());
+        let opened = store
+            .row_action(&installed, AppRowKind::Installed)
+            .expect("every row has an action");
+        assert!(matches!(opened.kind, RowActionKind::Launch(_)));
+        assert_eq!(opened.label, store.s().open);
+        assert!(opened.button == design::ButtonKind::Neutral);
+
+        let removed = store
+            .row_action(&store.demo_packages[7], AppRowKind::Installed)
+            .expect("every row has an action");
+        assert!(matches!(
+            removed.kind,
+            RowActionKind::Ask(operation) if matches!(*operation, Operation::Remove(_))
+        ));
+        assert!(removed.button == design::ButtonKind::Destructive);
+    }
+
     #[test]
     fn grid_tiles_wrap_the_tagline_while_list_rows_keep_one_line() {
         fn galleys(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
@@ -5224,7 +8100,8 @@ mod tests {
         package.name = "uncurated".into();
         package.description =
             "Navegue na web com privacidade, bloqueio de rastreadores e traducao integrada".into();
-        let tagline_of = |store: &mut Store, metadata: bool, width: f32| {
+        let tagline_of = |store: &mut Store, tile: bool, width: f32| {
+            let height = if tile { TILE_HEIGHT } else { 80.0 };
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -5234,10 +8111,16 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let rect =
-                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(width, 80.0));
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(20.0, 20.0),
+                        egui::vec2(width, height),
+                    );
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                    store.package_row(&mut child, &package, metadata);
+                    if tile {
+                        store.package_tile(&mut child, &package, true);
+                    } else {
+                        store.package_row(&mut child, &package, true);
+                    }
                 },
             );
             output.textures_delta.clear();
@@ -5250,12 +8133,255 @@ mod tests {
                 .find(|galley| galley.job.text == package.description)
                 .expect("the tagline is rendered")
         };
-        let tile = tagline_of(&mut store, false, 340.0);
+        let tile = tagline_of(&mut store, true, 340.0);
         assert_eq!(tile.rows.len(), 2, "a grid tile wraps the tagline");
         assert!(tile.elided, "the second line still elides the rest");
-        let row = tagline_of(&mut store, true, 650.0);
+        let row = tagline_of(&mut store, false, 650.0);
         assert_eq!(row.rows.len(), 1, "a list row keeps a single line");
         assert!(row.elided, "the single line is truncated");
+    }
+    #[test]
+    fn explore_tiles_follow_the_prototype_grid_in_two_and_three_columns() {
+        use eframe::App;
+        // 3 colunas a partir de 900 px de largura útil e 2 abaixo disso.
+        assert_eq!(columns(899.0), 2);
+        assert_eq!(columns(900.0), 3);
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let separators = |width: f32| -> Vec<egui::Rect> {
+            let mut store = demo();
+            store.catalog = catalog::demo(
+                store
+                    .demo_packages
+                    .iter()
+                    .filter(|p| p.is_app && p.source != Source::Aur)
+                    .cloned()
+                    .collect(),
+            );
+            for package in &mut store.catalog.packages {
+                package.icon_path = None;
+            }
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| store.ui(ui, &mut frame),
+            );
+            output.textures_delta.clear();
+            let color = design::palette(&ctx).separator;
+            fn collect(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<egui::Rect>) {
+                match shape {
+                    egui::Shape::Rect(rect) if rect.fill == color && rect.rect.height() == 1.0 => {
+                        out.push(rect.rect);
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            collect(shape, color, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, color, &mut found);
+            }
+            found
+                .into_iter()
+                .filter(|rect| rect.left() > 300.0)
+                .collect()
+        };
+        // 1100x760: duas colunas de 390 com 24 px entre elas; o fio separador
+        // começa na coluna do texto e a linha do tile tem 76 px.
+        let two = separators(1100.0);
+        assert_eq!(
+            two[0],
+            egui::Rect::from_min_max(egui::pos2(324.0, 209.0), egui::pos2(654.0, 210.0))
+        );
+        assert_eq!(two[1].left(), 738.0);
+        assert_eq!(two[1].right(), 1068.0);
+        // 1400x900: três colunas de 352, a última fechando na borda do conteúdo.
+        let three = separators(1400.0);
+        assert_eq!(three.len(), 3);
+        assert_eq!(three[0].right(), 616.0);
+        assert_eq!(three[1].left(), 700.0);
+        assert_eq!(three[2].right(), 1368.0);
+    }
+    #[test]
+    fn search_results_use_sixty_pixel_rows_with_source_tags() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let colors = design::palette(&ctx);
+        let render = |query: &str| {
+            let mut store = demo();
+            store.tab = Tab::Explore;
+            store.aur = true;
+            store.query = query.into();
+            store.search();
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| store.ui(ui, &mut frame),
+            );
+            output.textures_delta.clear();
+            let mut positions = Vec::new();
+            let mut fills = Vec::new();
+            fn walk(
+                shape: &egui::Shape,
+                positions: &mut Vec<(String, egui::Rect)>,
+                fills: &mut Vec<(egui::Color32, egui::Rect)>,
+            ) {
+                match shape {
+                    egui::Shape::Text(_) => text_positions(shape, positions),
+                    egui::Shape::Rect(rect) => fills.push((rect.fill, rect.rect)),
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, positions, fills);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &output.shapes {
+                walk(&clipped.shape, &mut positions, &mut fills);
+            }
+            (positions, fills)
+        };
+        let text = |needle: &str, positions: &[(String, egui::Rect)]| {
+            positions
+                .iter()
+                .find(|(text, rect)| text == needle && rect.left() > 200.0)
+                .unwrap_or_else(|| panic!("missing {needle:?}"))
+                .1
+        };
+        let (positions, fills) = render("firefox");
+        // Linha de 60 px na lista agrupada, com o texto a 62 px do grupo.
+        let group = fills
+            .iter()
+            .find(|(fill, rect)| *fill == colors.group && rect.left() > 200.0)
+            .map(|(_, rect)| *rect)
+            .expect("the results are drawn on a grouped list");
+        assert_eq!(group.height(), SEARCH_ROW_HEIGHT);
+        assert_eq!(group.left(), 264.0);
+        assert_eq!(group.right(), 1068.0);
+        let name = text("Firefox", &positions);
+        assert_eq!(name.left(), 326.0);
+        assert_eq!(name.height(), 17.0);
+        // A etiqueta do repositório fica 8 px à direita do nome, com 6 px de
+        // recuo interno da própria etiqueta.
+        let repo = text("EXTRA", &positions);
+        assert_eq!(repo.left(), name.right() + 8.0 + 6.0);
+        assert!(fills.iter().any(|(fill, rect)| *fill == colors.control
+            && rect.height() == 16.0
+            && rect.contains(repo.center())));
+        // A versão em mono fica à direita da linha, antes da cápsula.
+        assert!(text("1.0.2", &positions).left() > 900.0);
+        // O AUR continua laranja, marcado como comunidade sem revisão.
+        let (positions, fills) = render("spotify");
+        let aur = text("AUR", &positions);
+        assert!(fills.iter().any(|(fill, rect)| *fill == colors.orange_soft
+            && rect.height() == 16.0
+            && rect.contains(aur.center())));
+    }
+    #[test]
+    fn search_repository_group_expands_and_picks_the_chosen_source() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        let mut first = fixtures().remove(0);
+        first.installed_version = None;
+        first.icon_path = None;
+        first.source = Source::Official("cachyos-extra-v3".into());
+        let mut second = first.clone();
+        second.source = Source::Official("extra".into());
+        let packages = [first, second];
+        let mut clock = 0.0;
+        let render = |store: &mut Store, clock: &mut f64, events| {
+            let mut height = 0.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(*clock),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(650.0, 500.0)),
+                    ));
+                    design::group(&mut child, |ui| {
+                        store.search_result_group(ui, &packages, true);
+                    });
+                    height = child.min_rect().height();
+                },
+            );
+            output.textures_delta.clear();
+            assert!(!output.shapes.iter().any(|s| id_diagnostics(&s.shape)));
+            height
+        };
+        let click = |store: &mut Store, clock: &mut f64, pos| {
+            for pressed in [true, false] {
+                *clock += 0.05;
+                render(
+                    store,
+                    clock,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        // The expansion animates, so the rows only appear once it finishes.
+        let settle = |store: &mut Store, clock: &mut f64| {
+            let mut height = 0.0;
+            for _ in 0..6 {
+                *clock += 0.05;
+                height = render(store, clock, vec![]);
+            }
+            height
+        };
+        let header = egui::pos2(120.0, 50.0);
+        assert_eq!(render(&mut store, &mut clock, vec![]), 60.0);
+        click(&mut store, &mut clock, header);
+        assert!(store.expanded_packages.contains(&packages[0].name));
+        assert_eq!(
+            settle(&mut store, &mut clock),
+            180.0,
+            "the two repositories are listed below the header"
+        );
+        // The second repository is the third 60 px row of the group.
+        click(&mut store, &mut clock, egui::pos2(120.0, 170.0));
+        assert_eq!(
+            store
+                .selected
+                .as_ref()
+                .map(|package| package.source.clone()),
+            Some(Source::Official("extra".into()))
+        );
+        click(&mut store, &mut clock, header);
+        assert!(!store.expanded_packages.contains(&packages[0].name));
+        assert_eq!(settle(&mut store, &mut clock), 60.0);
     }
     #[test]
     fn categories_and_suggestions_follow_metadata_membership() {
@@ -5335,6 +8461,100 @@ mod tests {
             .push("Network".into());
         assert_eq!(related_indices(&catalog, "firefox"), vec![1]);
     }
+    #[test]
+    fn window_chrome_follows_the_prototype_columns() {
+        use eframe::App;
+        let mut store = demo();
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 760.0),
+                )),
+                ..Default::default()
+            },
+            |ui| store.ui(ui, &mut frame),
+        );
+        output.textures_delta.clear();
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            text_positions(&clipped.shape, &mut positions);
+        }
+        let rect = |needle: &str| {
+            positions
+                .iter()
+                .find(|(text, _)| text == needle)
+                .unwrap_or_else(|| panic!("missing {needle:?}"))
+                .1
+        };
+        // Barra lateral: 8 px de recuo, 10 px de margem e 6 px no bloco da marca.
+        assert_eq!(rect("PacManager").left(), 50.0);
+        assert_eq!(rect("PacManager").top(), 27.0);
+        // Linhas de navegação: ícone em 16 e rótulo em 32 px dentro da linha.
+        assert_eq!(rect("Categories").left(), 50.0);
+        assert_eq!(rect("Settings").left(), 50.0);
+        // Coluna de conteúdo: começa em 232 com 32 px de recuo e 28 px no topo.
+        let title = positions
+            .iter()
+            .find(|(text, rect)| text == "Explore" && rect.left() > 200.0)
+            .expect("page title is drawn in the content column")
+            .1;
+        assert_eq!(title.left(), 264.0);
+        assert_eq!(title.top(), 28.0);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_switch_pages_reload_and_open_settings() {
+        let mut store = demo();
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let press = |store: &mut Store, frame: &mut eframe::Frame, key: egui::Key| {
+            use eframe::App;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 760.0),
+                    )),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    }],
+                    ..Default::default()
+                },
+                |ui| store.ui(ui, frame),
+            );
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+        press(&mut store, &mut frame, egui::Key::Num2);
+        assert_eq!(store.tab, Tab::Categories);
+        press(&mut store, &mut frame, egui::Key::Num4);
+        assert_eq!(store.tab, Tab::Updates);
+        press(&mut store, &mut frame, egui::Key::Num5);
+        assert_eq!(store.tab, Tab::News);
+        // Ctrl+R recarrega a página atual; na prévia isso não chama o backend.
+        press(&mut store, &mut frame, egui::Key::R);
+        assert_eq!(store.status, store.s().status_demo_noop);
+        // Ctrl+, abre o popover de ajustes.
+        store.tab = Tab::Explore;
+        press(&mut store, &mut frame, egui::Key::Comma);
+        // A primeira passagem só mede o popover; o conteúdo aparece no frame seguinte.
+        let texts = press(&mut store, &mut frame, egui::Key::Tab);
+        assert!(shows(&texts, "Terminal"), "the settings popover is open");
+    }
+
     #[test]
     fn headers_share_geometry_and_loaders_center_in_remaining_area() {
         for width in [360.0, 800.0, 1200.0] {
@@ -5627,6 +8847,48 @@ mod tests {
             .1
             .center()
     }
+    /// Renders `run` inside the content column of a window of `size`, like the
+    /// app does, and returns every text with its rect in window coordinates.
+    fn render_content(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        run: impl FnOnce(&mut egui::Ui),
+    ) -> (Vec<String>, Vec<(String, egui::Rect)>) {
+        let mut run = Some(run);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                // Mesma coluna de conteúdo de `App::ui`: 264 do topo da
+                // janela, 28 embaixo do topo e 32 nas outras margens.
+                let content = egui::Rect::from_min_max(
+                    egui::pos2(264.0, 28.0),
+                    egui::pos2(size.x - 32.0, size.y - 32.0),
+                );
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("content")
+                        .max_rect(content)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                if let Some(run) = run.take() {
+                    run(&mut child);
+                }
+            },
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut positions = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+            text_positions(&clipped.shape, &mut positions);
+        }
+        (texts, positions)
+    }
 
     #[test]
     fn opening_news_keeps_the_search_text_unless_it_hides_the_item() {
@@ -5644,7 +8906,7 @@ mod tests {
             store.query.is_empty(),
             "a filter that hides the item is cleared"
         );
-        assert!(store.news_open.contains(&link));
+        assert_eq!(store.news_selected.as_deref(), Some(link.as_str()));
     }
     #[test]
     fn news_page_shows_errors_warnings_and_drops_stale_scroll_requests() {
@@ -5686,6 +8948,55 @@ mod tests {
         // Choosing a language in Preferences does persist it.
         store.apply_language(LangPreference::En, true);
         assert_eq!(store.config_to_save().language, LangPreference::En);
+    }
+    #[test]
+    fn a_one_run_theme_override_is_never_written_by_other_saves() {
+        let mut store = demo();
+        store.saved_theme = config::ThemeSetting::Dark;
+        store.config.theme = config::ThemeSetting::Dark;
+        // `--theme light` applies the theme for this run only.
+        store.apply_theme(config::ThemeSetting::Light, false);
+        assert_eq!(store.config.theme, config::ThemeSetting::Light);
+        store.config.maintenance_open = vec!["history".into()];
+        let saved = store.config_to_save();
+        assert_eq!(
+            saved.theme,
+            config::ThemeSetting::Dark,
+            "the override stays in memory"
+        );
+        // Choosing a theme in Preferences does persist it.
+        store.apply_theme(config::ThemeSetting::Light, true);
+        assert_eq!(store.config_to_save().theme, config::ThemeSetting::Light);
+    }
+    #[test]
+    fn the_settings_popover_highlights_the_theme_and_language_in_use() {
+        let mut store = demo();
+        store.saved_theme = config::ThemeSetting::Dark;
+        store.saved_language = LangPreference::En;
+        // Saved: dark and English. In use: light and Portuguese.
+        store.apply_theme(config::ThemeSetting::Light, false);
+        store.config.language = LangPreference::System;
+        store.lang = Lang::PtBr;
+        assert_eq!(store.settings_switches(), (0, 1));
+        // A light system theme keeps Auto selected and follows the locale.
+        store.apply_theme(config::ThemeSetting::System, false);
+        store.apply_language(LangPreference::System, false);
+        store.lang = Lang::En;
+        assert_eq!(store.settings_switches(), (2, 0));
+    }
+    #[test]
+    fn the_preview_never_shows_the_users_own_terminal_or_helper() {
+        let mut config = config::Config {
+            terminal: Some("ghostty".into()),
+            aur_helper: Some("paru".into()),
+            news_read: vec!["https://archlinux.org/news/1/".into()],
+            maintenance_open: vec!["cache".into()],
+            ..config::Config::default()
+        };
+        discard_user_config(&mut config);
+        assert_eq!(config.terminal, None);
+        assert_eq!(config.aur_helper, None);
+        assert!(config.news_read.is_empty() && config.maintenance_open.is_empty());
     }
     #[test]
     fn language_switch_translates_the_interface_without_touching_the_backend() {
@@ -5747,7 +9058,7 @@ mod tests {
             );
         }
         assert_eq!(store.tab, Tab::News);
-        assert!(store.news_open.contains(&newest.link));
+        assert_eq!(store.news_selected.as_deref(), Some(newest.link.as_str()));
         assert!(!store.news_is_unread(&newest));
         assert!(store.config.news_read.contains(&newest.link));
         let texts = render(&ctx, |ui| store.news_notice(ui));
@@ -5768,7 +9079,7 @@ mod tests {
         assert!(texts.is_empty(), "the notice is gone: {texts:?}");
     }
     #[test]
-    fn news_tab_renders_the_article_body_only_while_the_card_is_open() {
+    fn news_page_shows_the_list_and_the_selected_article_side_by_side() {
         let ctx = egui::Context::default();
         design::install(&ctx);
         instant_animations(&ctx);
@@ -5777,22 +9088,12 @@ mod tests {
         store.news = news::demo();
         store.tab = Tab::News;
         let item = store.news.items[0].clone();
-        let texts = render(&ctx, |ui| store.news_page(ui));
-        assert!(shows(&texts, "Arch news"), "{texts:?}");
+        let (texts, positions) = render_content(&ctx, egui::vec2(1100.0, 760.0), vec![], |ui| {
+            store.news_page(ui)
+        });
+        assert!(shows(&texts, "News"), "{texts:?}");
         assert!(shows(&texts, &item.title), "{texts:?}");
-        assert!(
-            !shows(&texts, "Initialize the keyring"),
-            "a closed card hides the article: {texts:?}"
-        );
-        assert!(
-            !shows(
-                &texts,
-                "pacman-key --init && pacman-key --populate archlinux"
-            ),
-            "the command block is part of the article: {texts:?}"
-        );
-        store.news_open.insert(item.link.clone());
-        let texts = render(&ctx, |ui| store.news_page(ui));
+        // O artigo da notícia mais recente abre por padrão, com o corpo todo.
         assert!(
             shows(&texts, "Initialize the keyring with pacman-key --init."),
             "the list item renders: {texts:?}"
@@ -5812,9 +9113,29 @@ mod tests {
             shows(&texts, "Open on archlinux.org"),
             "the article links to archlinux.org: {texts:?}"
         );
+        // A lista fica na coluna de 300 px e o artigo começa depois dela.
+        let list_title = positions
+            .iter()
+            .filter(|(text, _)| text.contains(&item.title))
+            .map(|(_, rect)| *rect)
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("the list line is drawn");
+        assert!(
+            (266.0 - list_title.left()).abs() <= 1.5,
+            "the list title starts at 266: {list_title:?}"
+        );
+        let body = positions
+            .iter()
+            .find(|(text, _)| text.contains("Initialize the keyring"))
+            .map(|(_, rect)| *rect)
+            .expect("the article body is drawn");
+        assert!(
+            body.left() >= 532.0 + 32.0 - 1.0,
+            "the article starts after the divider: {body:?}"
+        );
     }
     #[test]
-    fn news_card_header_stays_compact_and_centers_the_unread_dot() {
+    fn news_list_item_keeps_the_prototype_geometry() {
         fn circles(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, f32)>) {
             match shape {
                 egui::Shape::Circle(circle) => out.push((circle.center, circle.radius)),
@@ -5832,22 +9153,26 @@ mod tests {
         let mut store = demo();
         store.lang = Lang::En;
         store.news = news::demo();
+        store.tab = Tab::News;
         let item = store.news.items[0].clone();
-        let today = i18n::today_utc();
-        let mut header = egui::Rect::NOTHING;
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(900.0, 900.0),
+                    egui::vec2(1100.0, 760.0),
                 )),
                 ..Default::default()
             },
             |ui| {
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
-                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(780.0, 600.0)),
-                ));
-                header = store.news_item_card(&mut child, &item, today).rect;
+                let content =
+                    egui::Rect::from_min_max(egui::pos2(264.0, 28.0), egui::pos2(1068.0, 728.0));
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("content")
+                        .max_rect(content)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                store.news_page(&mut child);
             },
         );
         output.textures_delta.clear();
@@ -5860,53 +9185,94 @@ mod tests {
             circles(&clipped.shape, &mut dots);
         }
         assert!(shows(&texts, &item.title), "{texts:?}");
-        assert!(
-            header.height() <= 70.0,
-            "a one line title keeps the header at {:.1} px",
-            header.height()
-        );
-        assert!(
-            header.height() >= 60.0,
-            "the header keeps its minimum height: {:.1}",
-            header.height()
-        );
         let title = positions
             .iter()
-            .find(|(text, _)| text.contains(&item.title))
+            .filter(|(text, _)| text.contains(&item.title))
             .map(|(_, rect)| *rect)
-            .expect("the title is drawn");
-        let top = title.top() - header.top();
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("the item title is drawn");
+        // A linha começa 10 px abaixo do topo do item, na coluna de 24 px.
         assert!(
-            (top - 12.0).abs() <= 2.0,
-            "the title starts {top:.1} px below the header top, not 12"
+            (266.0 - title.left()).abs() <= 1.5,
+            "the title starts {:.1} px from the left",
+            title.left()
         );
+        assert!(
+            (106.0 - title.top()).abs() <= 2.0,
+            "the title starts {:.1} px from the top",
+            title.top()
+        );
+        // O ponto de não lida tem 7 px e fica na primeira linha do título.
         let dot = dots
             .iter()
-            .find(|(_, radius)| (*radius - 4.0).abs() < 0.1)
+            .find(|(_, radius)| (*radius - 3.5).abs() < 0.1)
             .map(|(center, _)| *center)
             .expect("the unread dot is drawn");
-        let below = dot.y - title.top();
         assert!(
-            (4.0..=16.0).contains(&below),
-            "the dot sits {below:.1} px below the title top, not on its first line"
+            (254.5 - dot.x).abs() <= 1.5,
+            "the dot sits {:.1} px from the left",
+            dot.x
         );
-        let gap = title.left() - dot.x;
         assert!(
-            (10.0..=16.0).contains(&gap),
-            "the dot stays {gap:.1} px left of the title"
+            (115.5 - dot.y).abs() <= 2.0,
+            "the dot sits {:.1} px from the top",
+            dot.y
         );
+        // A data fica 4 px abaixo do título, na mesma coluna do texto.
         let date = positions
             .iter()
-            .find(|(text, _)| text.contains("2 days ago"))
+            .find(|(text, _)| {
+                text.contains(&short_date_label(
+                    store.lang,
+                    item.timestamp,
+                    i18n::today_utc(),
+                ))
+            })
             .map(|(_, rect)| *rect)
-            .expect("the date row is drawn");
+            .expect("the date is drawn");
         assert!(
-            date.bottom() <= header.bottom(),
-            "the date row stays inside the header"
+            (266.0 - date.left()).abs() <= 1.5,
+            "the date starts at 266: {date:?}"
+        );
+        assert!(
+            date.top() > title.bottom() && date.top() - title.bottom() <= 6.0,
+            "the date follows the title: {date:?} {title:?}"
         );
     }
     #[test]
-    fn expanding_an_unread_news_card_marks_it_read() {
+    fn news_article_keeps_the_command_on_the_copy_capsule_line() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let (_, positions) = render_content(&ctx, egui::vec2(1100.0, 760.0), vec![], |ui| {
+            store.news_page(ui)
+        });
+        let rect_of = |text: &str| {
+            positions
+                .iter()
+                .find(|(drawn, _)| drawn == text)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("{text} is drawn: {positions:?}"))
+        };
+        let command = rect_of("pacman-key --init && pacman-key --populate archlinux");
+        let copy = rect_of("Copy");
+        assert!(
+            (command.center().y - copy.center().y).abs() <= 1.5,
+            "o comando fica no centro da linha da cápsula: {command:?} {copy:?}"
+        );
+        // O código no meio do parágrafo não cresce a entrelinha de 20 px.
+        let code = rect_of("pacman");
+        assert!(
+            (code.height() - NEWS_BODY_LINE).abs() <= 0.5,
+            "o chip mantém a linha de 20 px: {code:?}"
+        );
+    }
+    #[test]
+    fn selecting_a_news_item_marks_it_read() {
         let ctx = egui::Context::default();
         design::install(&ctx);
         instant_animations(&ctx);
@@ -5915,11 +9281,15 @@ mod tests {
         store.news = news::demo();
         store.tab = Tab::News;
         let item = store.news.items[0].clone();
-        let (_, positions) = render_positions(&ctx, vec![], |ui| store.news_page(ui));
+        assert!(store.news_is_unread(&item), "the newest item is unread");
+        let (_, positions) = render_content(&ctx, egui::vec2(1100.0, 760.0), vec![], |ui| {
+            store.news_page(ui)
+        });
         let target = text_center(&positions, &item.title);
         for pressed in [true, false] {
-            render_positions(
+            render_content(
                 &ctx,
+                egui::vec2(1100.0, 760.0),
                 vec![
                     egui::Event::PointerMoved(target),
                     egui::Event::PointerButton {
@@ -5932,9 +9302,109 @@ mod tests {
                 |ui| store.news_page(ui),
             );
         }
-        assert!(store.news_open.contains(&item.link), "the card expanded");
-        assert!(!store.news_is_unread(&item), "expanding marks it read");
+        assert_eq!(store.news_selected.as_deref(), Some(item.link.as_str()));
+        assert!(!store.news_is_unread(&item), "selecting marks it read");
         assert!(store.config.news_read.contains(&item.link));
+    }
+    #[test]
+    fn news_selection_prefers_the_newest_unread_item() {
+        let mut store = demo();
+        store.news = news::demo();
+        let mut items = store.news.items.clone();
+        items.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
+        let newest = items[0].link.clone();
+        let second = items[1].link.clone();
+        assert_eq!(store.news_selection(&items), Some(newest.clone()));
+        // Com a mais recente lida, a seleção cai na primeira não lida.
+        store.mark_news_read([newest.clone()]);
+        store.news.items[1].is_new = true;
+        let mut items = store.news.items.clone();
+        items.sort_by_key(|item| std::cmp::Reverse(item.timestamp));
+        assert_eq!(store.news_selection(&items), Some(second.clone()));
+        // Sem nada não lido, volta para a mais recente.
+        store.mark_all_news_read();
+        assert_eq!(store.news_selection(&items), Some(newest.clone()));
+        // Uma escolha do usuário vence, desde que a lista ainda a mostre.
+        store.news_selected = Some(second.clone());
+        assert_eq!(store.news_selection(&items), Some(second));
+        store.query = "leader election".into();
+        let visible = [items[2].clone()];
+        assert_eq!(store.news_selection(&visible), Some(items[2].link.clone()));
+    }
+    #[test]
+    fn news_page_replaces_the_list_with_the_article_in_narrow_windows() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let newest = store.news.items[0].clone();
+        let second = store.news.items[1].clone();
+        let narrow = egui::vec2(560.0, 760.0);
+        let (texts, _) = render_content(&ctx, narrow, vec![], |ui| store.news_page(ui));
+        assert!(shows(&texts, "News"), "{texts:?}");
+        assert!(shows(&texts, &newest.title), "{texts:?}");
+        assert!(shows(&texts, &second.title), "the whole list is drawn");
+        assert!(
+            !shows(&texts, "Initialize the keyring"),
+            "the article waits for a pick: {texts:?}"
+        );
+        // Escolher a notícia troca a lista pelo artigo, com o botão de voltar.
+        store.news_reading = true;
+        let (texts, _) = render_content(&ctx, narrow, vec![], |ui| store.news_page(ui));
+        assert!(
+            shows(&texts, "Initialize the keyring with pacman-key --init."),
+            "{texts:?}"
+        );
+        assert!(shows(&texts, "News"), "the back button names the page");
+        assert!(
+            !shows(&texts, &second.title),
+            "the list gives way to the article: {texts:?}"
+        );
+    }
+    #[test]
+    fn arrow_keys_move_the_news_selection_while_the_list_has_focus() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        instant_animations(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.news = news::demo();
+        store.tab = Tab::News;
+        let newest = store.news.items[0].clone();
+        let second = store.news.items[1].clone();
+        let size = egui::vec2(1100.0, 760.0);
+        render_content(&ctx, size, vec![], |ui| store.news_page(ui));
+        ctx.memory_mut(|memory| memory.request_focus(news_row_id(&newest.link)));
+        render_content(&ctx, size, vec![], |ui| store.news_page(ui));
+        render_content(
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ui| store.news_page(ui),
+        );
+        assert_eq!(store.news_selected.as_deref(), Some(second.link.as_str()));
+        render_content(
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ui| store.news_page(ui),
+        );
+        assert_eq!(store.news_selected.as_deref(), Some(newest.link.as_str()));
     }
     #[test]
     fn news_filter_hides_items_that_do_not_match_the_query() {
@@ -6008,16 +9478,16 @@ mod tests {
             }
             texts
         };
-        let note = store.s().confirm_news_note;
+        let headline = store.s().confirm_news_headline;
         let newest = store.news.items[0].title.clone();
         render(&mut store, &mut frame);
         let texts = render(&mut store, &mut frame);
-        assert!(shows(&texts, note), "{texts:?}");
+        assert!(shows(&texts, headline), "{texts:?}");
         assert!(shows(&texts, &newest), "{texts:?}");
         store.mark_all_news_read();
         let texts = render(&mut store, &mut frame);
         assert!(
-            !shows(&texts, note),
+            !shows(&texts, headline),
             "nothing unread, no warning: {texts:?}"
         );
         assert!(shows(&texts, store.s().confirm_upgrade_title), "{texts:?}");
@@ -6202,7 +9672,7 @@ mod tests {
             "Cache de pacotes",
             "Arquivos .pacnew",
             "Histórico de transações",
-            "Remover órfãos",
+            "Remover 3 pacotes…",
             "Limpar",
         ] {
             assert!(shows(&texts, section), "missing {section}: {texts:?}");
@@ -6243,7 +9713,7 @@ mod tests {
         let mut store = demo();
         store.lang = Lang::PtBr;
         let report = maintenance::demo();
-        let orphans_size = maintenance::format_bytes(maintenance::orphans_total(&report.orphans));
+        let reclaimable = cache_total(&report.cache) + maintenance::orphans_total(&report.orphans);
         let cache_size = maintenance::format_bytes(cache_total(&report.cache));
         store.maintenance = Some(report);
         let mut time = 0.0;
@@ -6252,10 +9722,35 @@ mod tests {
             !shows(&texts, "javascriptcoregtk-4.1"),
             "every section starts collapsed: {texts:?}"
         );
-        assert!(!shows(&texts, "Remover órfãos"), "the footer stays closed");
         assert!(
-            shows(&texts, &format!("3 pacotes · {orphans_size}")),
-            "orphans summarise count and size: {texts:?}"
+            !shows(&texts, "Remover 3 pacotes"),
+            "the footer stays closed"
+        );
+        assert!(
+            shows(&texts, "Espaço recuperável"),
+            "the summary leads the page: {texts:?}"
+        );
+        assert!(
+            shows(
+                &texts,
+                &format!(
+                    "{} em cache e órfãos",
+                    maintenance::format_bytes(reclaimable)
+                )
+            ),
+            "the summary adds cache and orphans: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "cache do pacman"),
+            "the legend names the first part of the bar: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "Órfãos"),
+            "the legend names the last part: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "3 pacotes"),
+            "orphans summarise their count: {texts:?}"
         );
         assert!(shows(&texts, &cache_size), "the cache shows its size");
         assert!(
@@ -6275,8 +9770,11 @@ mod tests {
         assert!(store.maintenance_open.contains("orphans"));
         let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
         assert!(shows(&texts, "javascriptcoregtk-4.1"), "{texts:?}");
-        assert!(shows(&texts, "Remover órfãos"), "{texts:?}");
-        assert!(shows(&texts, "Remover libera cerca de"), "{texts:?}");
+        assert!(shows(&texts, "Remover 3 pacotes…"), "{texts:?}");
+        assert!(
+            shows(&texts, "sudo pacman -Rns javascriptcoregtk-4.1"),
+            "the row shows the command the backend runs: {texts:?}"
+        );
         assert!(click_maintenance(
             &ctx,
             &mut store,
@@ -6376,7 +9874,7 @@ mod tests {
         );
         assert!(store.config.maintenance_open.is_empty());
         let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
-        assert!(!shows(&texts, "Remover órfãos"), "{texts:?}");
+        assert!(!shows(&texts, "Remover 3 pacotes"), "{texts:?}");
     }
 
     #[test]
@@ -6423,15 +9921,29 @@ mod tests {
         let frame = maintenance_frame(&ctx, &mut store, 0.0, vec![]);
         assert_eq!(
             frame.cards.len(),
-            4,
-            "one card per section: {:?}",
+            5,
+            "the summary and the four sections: {:?}",
             frame.cards
         );
-        for card in &frame.cards {
+        let summary = frame.cards[0];
+        assert!(
+            (80.0..=82.0).contains(&summary.height()),
+            "the summary measures {} instead of about 81",
+            summary.height()
+        );
+        for card in &frame.cards[1..] {
             assert!(
-                (56.0..=62.0).contains(&card.height()),
-                "a collapsed header measures {} instead of about 60",
+                (56.0..=57.0).contains(&card.height()),
+                "a collapsed header measures {} instead of 56",
                 card.height()
+            );
+        }
+        for (index, pair) in frame.cards.windows(2).enumerate() {
+            let gap = pair[1].top() - pair[0].bottom();
+            let expected = if index == 0 { 20.0 } else { 12.0 };
+            assert!(
+                (gap - expected).abs() <= 1.0,
+                "the gap after card {index} measures {gap} instead of {expected}"
             );
         }
         let sections = [
@@ -6452,7 +9964,7 @@ mod tests {
                 "Instalações, atualizações e remoções recentes",
             ),
         ];
-        for ((title, subtitle), card) in sections.iter().zip(frame.cards.iter()) {
+        for ((title, subtitle), card) in sections.iter().zip(frame.cards[1..].iter()) {
             let title = text_rect(&frame, title);
             let subtitle = text_rect(&frame, subtitle);
             let block_center = (title.min.y + subtitle.max.y) * 0.5;
@@ -6509,11 +10021,11 @@ mod tests {
         store.maintenance_open.clear();
         store.maintenance_open.insert("orphans");
         let frame = settled(&mut store, &mut time);
-        let frees_center = text_rect(&frame, "Remover libera cerca de").center().y;
-        let remove_center = text_rect(&frame, "Remover órfãos").center().y;
+        let command_center = text_rect(&frame, "sudo pacman -Rns").center().y;
+        let remove_center = text_rect(&frame, "Remover 3 pacotes…").center().y;
         assert!(
-            (frees_center - remove_center).abs() <= 1.0,
-            "the footer text sits at {frees_center} while the pill sits at {remove_center}"
+            (command_center - remove_center).abs() <= 1.0,
+            "the command sits at {command_center} while the pill sits at {remove_center}"
         );
     }
 
@@ -6539,7 +10051,7 @@ mod tests {
         ] {
             assert!(shows(&texts, title), "missing {title}: {texts:?}");
         }
-        assert!(!shows(&texts, "Remover órfãos"), "bodies stay hidden");
+        assert!(!shows(&texts, "Remover 3 pacotes"), "bodies stay hidden");
     }
 
     #[test]
@@ -6560,6 +10072,78 @@ mod tests {
         );
         assert_eq!(store.history_limit, 32);
     }
+
+    #[test]
+    fn reclaim_segments_split_the_bar_in_proportion() {
+        // Metade, um quarto e um quarto de 400 px, sem contar as duas folgas.
+        let balanced = reclaim_segments([1024, 512, 512], 400.0);
+        assert_eq!(balanced.len(), 3, "{balanced:?}");
+        assert_eq!((balanced[0].0, balanced[1].0, balanced[2].0), (0, 1, 2));
+        assert!((balanced[0].1 - 198.0).abs() <= 1.0, "{balanced:?}");
+        assert!((balanced[1].1 - 99.0).abs() <= 1.0, "{balanced:?}");
+        assert!((balanced[2].1 - 99.0).abs() <= 1.0, "{balanced:?}");
+        // Um valor zerado sai da barra e a folga dele também.
+        let pair = reclaim_segments([0, 512, 512], 400.0);
+        assert_eq!(pair.len(), 2, "{pair:?}");
+        assert_eq!((pair[0].0, pair[1].0), (1, 2));
+        assert!((pair[0].1 - 199.0).abs() <= 1.0, "{pair:?}");
+        assert!((pair[1].1 - 199.0).abs() <= 1.0, "{pair:?}");
+        // Nada a recuperar: nenhum segmento.
+        assert!(reclaim_segments([0, 0, 0], 400.0).is_empty());
+        assert!(reclaim_segments([10, 10, 10], 0.0).is_empty());
+        // Valores minúsculos ficam com 4 px e deixam o resto para o maior.
+        let tiny = reclaim_segments([1, 1, 10_000], 400.0);
+        assert_eq!(tiny.len(), 3, "{tiny:?}");
+        assert_eq!(tiny[0].1, 4.0);
+        assert_eq!(tiny[1].1, 4.0);
+        assert!((tiny[2].1 - 388.0).abs() <= 1.0, "{tiny:?}");
+    }
+
+    #[test]
+    fn the_orphan_command_is_the_one_the_backend_runs() {
+        let config = config::Config::default();
+        let names = vec!["javascriptcoregtk-4.1".to_owned(), "libwpe".to_owned()];
+        assert_eq!(
+            orphan_remove_command(&names, &config),
+            "sudo pacman -Rns javascriptcoregtk-4.1 libwpe"
+        );
+        assert_eq!(
+            orphan_remove_command(&[], &config),
+            "",
+            "without orphans there is no command"
+        );
+    }
+
+    #[test]
+    fn a_clean_system_offers_the_check_instead_of_the_bar() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        let mut report = maintenance::demo();
+        report.orphans.clear();
+        report.cache = maintenance::CacheStats::default();
+        report.pacnew_files.clear();
+        report.history.clear();
+        store.maintenance = Some(report);
+        let mut time = 0.0;
+        let texts = maintenance_texts(&ctx, &mut store, &mut time);
+        assert!(shows(&texts, "Nada para limpar"), "{texts:?}");
+        assert!(
+            !shows(&texts, "em cache e órfãos"),
+            "no total when nothing can be freed: {texts:?}"
+        );
+        assert!(shows(&texts, "Tudo em ordem"), "{texts:?}");
+        assert!(
+            shows(&texts, "Nenhum"),
+            "the empty sections say so: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "Nenhuma"),
+            "the empty history says so: {texts:?}"
+        );
+    }
+
     #[test]
     fn maintenance_operations_follow_capabilities() {
         let mut store = demo();
@@ -6643,10 +10227,10 @@ mod tests {
         assert!(shows(&texts, "GIMP"), "{texts:?}");
         assert!(shows(&texts, "Firefox"), "{texts:?}");
         let texts = render(&ctx, |ui| {
-            queue_button(ui, store.queue_len(), store.s());
+            store.sidebar_content(ui);
         });
         assert!(shows(&texts, "Fila"), "{texts:?}");
-        assert!(shows(&texts, "2"), "the badge counts the queue");
+        assert!(shows(&texts, "2"), "the count reports the queue");
         let operation = store.queue_operation();
         store.execute(operation);
         assert_eq!(store.status, store.s().status_demo_noop);
@@ -6729,7 +10313,7 @@ mod tests {
         assert!(checked, "the checkbox toggles the clean removal");
     }
     #[test]
-    fn package_page_shows_aur_context_metadata_and_dependencies() {
+    fn package_page_shows_aur_callouts_information_and_actions() {
         let ctx = egui::Context::default();
         design::install(&ctx);
         let mut store = demo();
@@ -6748,20 +10332,27 @@ mod tests {
         let package = store.selected.clone().unwrap();
         let texts = render(&ctx, |ui| store.package_page(ui, &package));
         for expected in [
+            "Explorar",
             "Spotify",
-            "Comunidade · AUR",
-            "sem mantenedor",
-            "desatualizado",
-            "Votos",
-            "Popularidade",
-            "TAMANHO INSTALADO",
-            "LICENÇA",
+            "VOTOS",
+            "2140",
+            "POPULARIDADE",
+            "2.31",
+            "Pacote da comunidade AUR",
+            "desatualizado no AUR",
+            "órfão no AUR",
+            "Mantenedor",
             "Dependências opcionais",
-            "Dependências",
-            "Ver PKGBUILD",
+            "Informação",
+            "Comando de instalação",
+            "yay -S --aur --sudoloop spotify",
         ] {
             assert!(shows(&texts, expected), "missing {expected}: {texts:?}");
         }
+        assert!(
+            !shows(&texts, "LICENÇA"),
+            "the strip trades the license for the AUR numbers: {texts:?}"
+        );
         store.open_demo_package("visual-studio-code-bin");
         let package = store.selected.clone().unwrap();
         let details = store.details.clone().unwrap();
@@ -6777,20 +10368,29 @@ mod tests {
             "only the orphaned demo package is flagged"
         );
         let texts = render(&ctx, |ui| store.package_page(ui, &package));
-        assert!(shows(&texts, "Ver página no AUR"), "{texts:?}");
+        assert!(shows(&texts, "demo"), "{texts:?}");
+        assert!(
+            !shows(&texts, "desatualizado no AUR"),
+            "a package that is not flagged shows no out of date callout: {texts:?}"
+        );
         store.open_demo_package("gimp");
         let package = store.selected.clone().unwrap();
         let texts = render(&ctx, |ui| store.package_page(ui, &package));
         for expected in [
-            "MANTENEDOR",
-            "TAMANHO DO DOWNLOAD",
+            "REPOSITÓRIO",
+            "extra",
+            "Oficial",
+            "LICENÇA",
+            "GPL-3.0-or-later",
+            "Mantenedor",
             "Necessário para",
             "gimp-plugin-gmic",
+            "sudo pacman -Syu extra/gimp",
         ] {
             assert!(shows(&texts, expected), "missing {expected}: {texts:?}");
         }
         assert!(
-            !shows(&texts, "Comunidade · AUR"),
+            !shows(&texts, "Pacote da comunidade AUR"),
             "an official package shows no AUR context"
         );
         store
@@ -6803,12 +10403,227 @@ mod tests {
             "installed apps can be opened"
         );
         let texts = render(&ctx, |ui| store.package_page(ui, &package));
-        for expected in ["INSTALADO", "Abrir", "Remover"] {
+        for expected in ["Remover", "Abrir", "1.0.1 instalado"] {
             assert!(shows(&texts, expected), "missing {expected}: {texts:?}");
         }
         store.launch(package.desktop_file.as_deref().unwrap());
         assert_eq!(store.status, store.s().status_demo_noop);
         assert!(store.error.is_none());
+    }
+    /// A ação principal é atualizar quando há versão nova e remover quando é a
+    /// única coisa que existe para fazer.
+    #[test]
+    fn package_page_picks_the_primary_action() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store
+            .installed_versions
+            .insert("firefox".into(), "1.0.1".into());
+        let mut update = fixtures().remove(0);
+        update.version = "1.0.2".into();
+        update.installed_version = Some("1.0.1".into());
+        store.updates = vec![update];
+        store.reindex_updates();
+        store.open_demo_package("firefox");
+        let package = store.selected.clone().unwrap();
+        assert!(store.available_update(&package).is_some());
+        let texts = render(&ctx, |ui| store.package_page(ui, &package));
+        assert!(shows(&texts, "Atualizar"), "{texts:?}");
+        assert!(!shows(&texts, "Remover"), "{texts:?}");
+        store.updates.clear();
+        store.reindex_updates();
+        assert!(store.available_update(&package).is_none());
+        let texts = render(&ctx, |ui| store.package_page(ui, &package));
+        assert!(
+            shows(&texts, "Remover"),
+            "remove is the primary action: {texts:?}"
+        );
+        assert!(!shows(&texts, "Atualizar"), "{texts:?}");
+    }
+    /// O menu dos três pontos reúne as ações secundárias, sem repetir a que já
+    /// está no cabeçalho.
+    #[test]
+    fn package_actions_menu_lists_the_secondary_actions() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        let package = store.demo_packages[0].clone();
+        let mut chosen = None;
+        let texts = render(&ctx, |ui| {
+            chosen = store.package_actions_menu(
+                ui,
+                &package,
+                true,
+                false,
+                Some("sudo pacman -Syu extra/firefox"),
+                Some("https://www.mozilla.org/firefox/"),
+            );
+        });
+        for expected in [
+            "Remover",
+            "Adicionar à fila",
+            "Copiar comando de instalação",
+            "Site oficial",
+        ] {
+            assert!(shows(&texts, expected), "missing {expected}: {texts:?}");
+        }
+        assert!(chosen.is_none(), "only a click picks an action");
+        let mut in_queue = None;
+        let texts = render(&ctx, |ui| {
+            in_queue = store.package_actions_menu(ui, &package, false, true, None, None);
+        });
+        assert!(shows(&texts, "Remover da fila"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text == "Remover"),
+            "the primary action is not repeated: {texts:?}"
+        );
+        assert!(
+            !shows(&texts, "Copiar comando"),
+            "no command, no copy entry: {texts:?}"
+        );
+        assert!(in_queue.is_none());
+    }
+    /// Numa janela estreita a faixa dispensa a licença em vez de cortar o valor.
+    #[test]
+    fn the_info_strip_drops_the_optional_column_before_cutting_values() {
+        let s = &i18n::EN;
+        let package = fixtures().remove(0);
+        let details = demo_details(&package);
+        let columns = info_columns(&package, Some(&details), None, Lang::En, s);
+        let labels = |shown: &[&StatColumn]| -> Vec<&'static str> {
+            shown.iter().map(|column| column.label).collect()
+        };
+        // Na largura do protótipo as cinco colunas cabem.
+        assert_eq!(fitted_columns(&columns, 804.0).len(), 5);
+        // Nos 504 px de conteúdo de uma janela de 800 px a licença sai.
+        let narrow = fitted_columns(&columns, 504.0);
+        assert_eq!(
+            labels(&narrow),
+            vec![
+                s.stat_version,
+                s.stat_size,
+                s.stat_repository,
+                s.stat_updated
+            ]
+        );
+        assert!(504.0 / (narrow.len() as f32) >= STAT_MIN_COLUMN_WIDTH);
+        // Uma janela larga mantém tudo.
+        assert_eq!(fitted_columns(&columns, 1400.0).len(), 5);
+    }
+    /// A versão à direita some antes do texto da linha e, nas atualizações, a
+    /// versão nova tenta ficar antes de sumir.
+    #[test]
+    fn the_update_row_keeps_the_new_version_before_dropping_it() {
+        // Janela larga: a versão instalada e a nova cabem.
+        assert!(version_fits(800.0, 70.0, 240.0));
+        // Janela de 800 px: só a versão nova cabe no lugar do par.
+        let narrow = 504.0;
+        assert!(!version_fits(narrow, 70.0, 300.0));
+        assert!(version_fits(narrow, 70.0, 140.0));
+        // Janela de 600 px: nem a versão nova cabe.
+        assert!(!version_fits(304.0, 70.0, 140.0));
+    }
+    /// A faixa escolhe as colunas pelos dados reais e marca com um traço o que
+    /// ainda não chegou do backend.
+    #[test]
+    fn info_strip_picks_columns_from_the_available_data() {
+        let s = &i18n::EN;
+        let official = fixtures().remove(0);
+        let pt = |columns: &[StatColumn]| -> Vec<String> {
+            columns
+                .iter()
+                .map(|column| format!("{}={}|{}", column.label, column.value, column.sub))
+                .collect()
+        };
+        let labels = |columns: &[StatColumn]| -> Vec<&'static str> {
+            columns.iter().map(|column| column.label).collect()
+        };
+        // Instalado com atualização disponível: a versão nova e a instalada.
+        let update = Package {
+            version: "1.0.3".into(),
+            ..official.clone()
+        };
+        let details = demo_details(&official);
+        let columns = info_columns(&official, Some(&details), Some(&update), Lang::En, s);
+        assert_eq!(
+            labels(&columns),
+            vec![
+                s.stat_version,
+                s.stat_size,
+                s.stat_repository,
+                s.stat_license,
+                s.stat_updated
+            ]
+        );
+        assert_eq!(pt(&columns)[0], "Version=1.0.3|1.0.1 installed");
+        assert_eq!(pt(&columns)[1], "Size=48.7 MiB|12.4 MiB download");
+        assert_eq!(pt(&columns)[2], "Repository=extra|Official");
+        assert_eq!(pt(&columns)[3], "License=GPL-3.0-or-later|");
+        assert_eq!(pt(&columns)[4], "Updated=May 14|2025");
+        // Instalado na versão disponível: a versão não se repete embaixo.
+        let installed = Package {
+            installed_version: Some("1.0.2".into()),
+            ..official.clone()
+        };
+        let columns = info_columns(&installed, Some(&details), None, Lang::En, s);
+        assert_eq!(pt(&columns)[0], "Version=1.0.2|");
+        // Sem detalhes: só a versão é conhecida, o resto fica como traço.
+        let columns = info_columns(&official, None, None, Lang::En, s);
+        assert_eq!(
+            pt(&columns),
+            vec![
+                "Version=1.0.2|1.0.1 installed",
+                "Size=-|",
+                "Repository=extra|Official",
+                "License=-|",
+                "Updated=-|",
+            ]
+        );
+        // AUR: votos e popularidade entram no lugar de origem e licença.
+        let mut aur = official.clone();
+        aur.source = Source::Aur;
+        aur.installed_version = None;
+        let mut aur_details = demo_details(&aur);
+        aur_details.licenses = vec!["MIT".into()];
+        let columns = info_columns(&aur, Some(&aur_details), None, Lang::En, s);
+        assert_eq!(
+            pt(&columns),
+            vec![
+                "Version=1.0.2|",
+                "Size=48.7 MiB|",
+                "Votes=980|",
+                "Popularity=1.42|",
+                "Updated=Mar 26|2025",
+            ]
+        );
+        // Várias licenças: a primeira na frente e as outras na linha de apoio.
+        let mut licensed = details.clone();
+        licensed.licenses = vec!["MIT".into(), "Apache".into(), "BSD".into()];
+        let columns = info_columns(&official, Some(&licensed), None, Lang::En, s);
+        assert_eq!(pt(&columns)[3], "License=MIT|+2 more");
+        // Local: a origem é externa e a data vem do pacote instalado.
+        let mut local = official.clone();
+        local.source = Source::Local;
+        let mut local_details = PackageDetails {
+            build_date: Some("Tue 21 Nov 2023".into()),
+            ..PackageDetails::default()
+        };
+        let columns = info_columns(&local, Some(&local_details), None, Lang::En, s);
+        assert_eq!(pt(&columns)[2], "Repository=local|External source");
+        assert_eq!(pt(&columns)[4], "Updated=Nov 21|2023");
+        local_details.build_date = Some("14/05/2025".into());
+        let columns = info_columns(&local, Some(&local_details), None, Lang::En, s);
+        assert_eq!(
+            pt(&columns)[4],
+            "Updated=14/05/2025|",
+            "an unknown date format is shown as the backend sent it"
+        );
+        assert_eq!(parse_build_date("2025-05-14"), Some((2025, 5, 14)));
+        assert_eq!(parse_build_date("Tue 21 Nov 2023"), Some((2023, 11, 21)));
+        assert_eq!(parse_build_date("sem data"), None);
     }
     #[test]
     fn stale_details_and_screenshots_are_discarded() {
@@ -6883,9 +10698,6 @@ mod tests {
             .expect("the bundled PNG decodes");
         assert!(texture.size()[0] > 0);
         assert!(decode_screenshot(&ctx, "https://example.org/b.png", b"not a png").is_err());
-        assert_eq!(format_date(0), "1970-01-01");
-        assert_eq!(format_date(1_735_689_600), "2025-01-01");
-        assert_eq!(format_date(1_746_000_000), "2025-04-30");
         let mut store = demo();
         store.lang = Lang::PtBr;
         store.install_optional("gimp");
@@ -6988,15 +10800,12 @@ mod tests {
             store.tab = tab;
             let texts = render(&mut store, &mut frame);
             assert!(shows(&texts, "PacManager"), "the sidebar is drawn");
-            assert!(
-                shows(&texts, "Preferências"),
-                "preferences live in the sidebar"
-            );
+            assert!(shows(&texts, "Ajustes"), "settings live in the sidebar");
             if tab == Tab::Updates {
                 assert!(shows(&texts, "Notícias do Arch"), "{texts:?}");
             }
             if tab == Tab::News {
-                assert!(shows(&texts, "Notícias do Arch"), "{texts:?}");
+                assert!(shows(&texts, "Notícias"), "{texts:?}");
                 assert!(shows(&texts, &store.news.items[0].title), "{texts:?}");
             }
             if tab == Tab::Maintenance {
@@ -7016,11 +10825,15 @@ mod tests {
         store.open_demo_package("gimp");
         let texts = render(&mut store, &mut frame);
         assert!(
-            shows(&texts, "DISPONÍVEL"),
+            shows(&texts, "VERSÃO"),
             "the package page renders: {texts:?}"
         );
         assert!(shows(&texts, "Descrição"), "the long description renders");
         assert!(shows(&texts, "Site oficial"), "the homepage link renders");
+        assert!(
+            shows(&texts, "Informação"),
+            "the information column renders"
+        );
         store.close_package();
     }
     #[test]

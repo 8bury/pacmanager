@@ -2,14 +2,19 @@
 
 ## Não lançado
 
-- Nova aba Notícias com o texto completo dos avisos do Arch dentro do app: parágrafos, listas, trechos de código e links. Comandos aparecem em blocos com o botão Copiar, e títulos que pedem intervenção manual ganham uma etiqueta própria.
+- Nova base visual: a fonte Inter (Regular, SemiBold e Bold) vem embutida no binário, com a licença OFL ao lado, no lugar das fontes do sistema. As cores usam os mesmos valores do novo desenho, com menu flutuante e janelas arredondadas.
+- Barra lateral flutuante com busca e atalho Ctrl+F, seções Descobrir e Sistema, contagens simples e Ajustes no rodapé. As páginas abrem com Ctrl+1 a Ctrl+6, Ctrl+R recarrega a página atual e Ctrl+, abre os Ajustes.
+- Botões em cápsula, ícones circulares, filtros, etiquetas, controles segmentados e foco visível pelo teclado redesenhados em todas as telas, com animações de abrir e fechar mais suaves.
+- Os cartões do Explorar e das Categorias mostram a descrição em até duas linhas, em vez de cortá-la cedo.
+- Os Ajustes mostram o tema e o idioma em uso na execução atual, inclusive quando `--theme` e `--lang` vêm da linha de comando, e continuam salvando só o que você escolher ali.
+- Cada operação mostra o comando exato que o terminal vai executar, com o botão de copiar, tanto nas confirmações quanto nos rodapés da Manutenção e na página do aplicativo.
+- Nova aba Notícias com o texto completo dos avisos do Arch dentro do app: a lista fica de um lado e a leitura, do outro. Os artigos mantêm parágrafos, listas, trechos de código e links, os comandos aparecem em blocos com o botão Copiar e títulos que pedem intervenção manual ganham uma etiqueta própria.
 - Notícias novas não lidas têm um ponto azul e uma contagem ao lado de Notícias na barra lateral. Abrir uma notícia a marca como lida, e a lista de lidas fica salva entre execuções.
 - O cartão alto de notícias na aba Atualizações deu lugar a um aviso compacto, mostrado só enquanto há notícias não lidas, com Ler e fechar. A confirmação de Atualizar tudo também lembra das notícias não lidas.
-- Manutenção reorganizada em seções recolhíveis, com ícone, resumo e estado no cabeçalho (ponto laranja quando algo pede atenção, marca verde quando está tudo certo). As seções abertas ficam salvas.
-- Cada limpeza do cache explica o que faz e, quando falta uma ferramenta, por que está indisponível. O histórico ganhou filtro por tipo, ícones por ação e Mostrar mais; os arquivos `.pacnew` ganharam o botão de copiar o caminho e o comando `sudo pacdiff` pode ser copiado.
-- Os cartões do Explorar e das Categorias mostram a descrição em até duas linhas, em vez de cortá-la cedo.
-- Foco visível pelo teclado em botões, seções e navegação, e animações de abrir e fechar mais suaves.
-- Opção `--demo-expand` para abrir seções na prévia, e `scripts/demo-shot.sh` passa a encontrar o binário no diretório de build configurado no Cargo.
+- Manutenção reorganizada em seções recolhíveis, com ícone, resumo e estado no cabeçalho (ponto laranja quando algo pede atenção, marca verde quando está tudo certo). Um cartão no topo soma o espaço recuperável e divide o total entre cache do pacman, cache do AUR e órfãos.
+- Cada limpeza do cache explica o que faz e, quando falta uma ferramenta, por que está indisponível. O histórico ganhou filtro por tipo, ícones por ação e Mostrar mais, os arquivos `.pacnew` ganharam o botão de copiar o caminho e o comando `sudo pacdiff` pode ser copiado.
+- As telas se adaptam a janelas estreitas: a leitura das notícias ocupa a página inteira, a faixa de metadados esconde colunas opcionais, as linhas de atualização mostram só a versão nova e os cabeçalhos com ação continuam alinhados.
+- Opções `--demo-settings` e `--demo-expand` para abrir o popover de Ajustes e seções na prévia, e `scripts/demo-shot.sh` passa a encontrar o binário no diretório de build configurado no Cargo.
 
 ## 0.3.1 · 2026-11-29
 

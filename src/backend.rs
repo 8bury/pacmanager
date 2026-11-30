@@ -856,6 +856,31 @@ fn operation_commands_with(
     }
 }
 
+/// Uma linha legível do comando que a operação executa no terminal, com as
+/// mesmas etapas que `operation_commands` devolve.
+pub fn operation_command_line(op: &Operation, config: &Config) -> Option<String> {
+    command_line(&operation_commands(op, config).ok()?)
+}
+
+/// Junta as etapas de um plano na ordem em que o terminal as executa.
+fn command_line(commands: &[(String, Vec<String>)]) -> Option<String> {
+    if commands.is_empty() {
+        return None;
+    }
+    Some(
+        commands
+            .iter()
+            .map(|(program, args)| {
+                std::iter::once(program.as_str())
+                    .chain(args.iter().map(String::as_str))
+                    .collect::<Vec<&str>>()
+                    .join(" ")
+            })
+            .collect::<Vec<String>>()
+            .join(" && "),
+    )
+}
+
 pub fn execute(op: &Operation) -> Result<(), String> {
     execute_with_config(op, &crate::config::load())
 }
@@ -1543,6 +1568,78 @@ mod tests {
 
     fn rejects(op: &Operation) -> bool {
         operation_commands_with(op, &helper("yay")).is_err()
+    }
+
+    /// Command line as the interface shows it, with a fixed AUR helper.
+    fn line_with(op: &Operation, helper_name: &str) -> String {
+        command_line(&operation_commands_with(op, &helper(helper_name)).unwrap()).unwrap()
+    }
+
+    fn installed(name: &str, source: Source) -> Package {
+        let mut package = package(name, source);
+        package.installed_version = Some("1".into());
+        package
+    }
+
+    #[test]
+    fn command_lines_name_the_exact_command_of_each_operation() {
+        assert_eq!(
+            line_with(
+                &Operation::Install(package("firefox", Source::Official("extra".into()))),
+                "yay"
+            ),
+            "sudo pacman -Syu extra/firefox"
+        );
+        assert_eq!(
+            line_with(&Operation::Install(package("spotify", Source::Aur)), "yay"),
+            "yay -S --aur --sudoloop spotify"
+        );
+        assert_eq!(
+            line_with(&Operation::Remove(package("firefox", Source::Local)), "yay"),
+            "sudo pacman -R firefox"
+        );
+        assert_eq!(
+            line_with(
+                &Operation::RemoveRecursive(package("firefox", Source::Local)),
+                "yay"
+            ),
+            "sudo pacman -Rs firefox"
+        );
+        assert_eq!(line_with(&Operation::Upgrade, "yay"), "yay -Syu --sudoloop");
+        // Sem auxiliar do AUR instalado, a atualização completa fica no pacman.
+        let pacman_only = Helper {
+            name: "yay".into(),
+            installed: false,
+        };
+        assert_eq!(
+            command_line(&operation_commands_with(&Operation::Upgrade, &pacman_only).unwrap())
+                .unwrap(),
+            "sudo pacman -Syu"
+        );
+        assert_eq!(
+            line_with(&Operation::Update(installed("spotify", Source::Aur)), "yay"),
+            "yay -S --aur --needed --sudoloop spotify"
+        );
+        assert_eq!(
+            line_with(
+                &Operation::Update(installed("firefox", Source::Official("extra".into()))),
+                "yay"
+            ),
+            "sudo pacman -S --needed extra/firefox"
+        );
+        // Etapas da fila, na ordem em que o terminal as executa.
+        assert_eq!(
+            line_with(
+                &Operation::Batch {
+                    install: vec![package("firefox", Source::Official("extra".into()))],
+                    remove: vec![package("vlc", Source::Local)],
+                    remove_recursive: true,
+                },
+                "yay"
+            ),
+            "sudo pacman -Syu extra/firefox && sudo pacman -Rs vlc"
+        );
+        assert_eq!(command_line(&[]), None);
     }
 
     fn single(op: &Operation) -> (String, Vec<String>) {
