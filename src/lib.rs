@@ -1,3 +1,4 @@
+pub mod aur_comments;
 pub mod backend;
 pub mod catalog;
 pub mod config;

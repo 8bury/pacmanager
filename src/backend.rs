@@ -436,7 +436,7 @@ fn parse_search(text: &str) -> Vec<Package> {
     }
     out
 }
-fn encode(query: &str) -> String {
+pub(crate) fn encode(query: &str) -> String {
     query
         .bytes()
         .map(|b| {
@@ -670,7 +670,7 @@ pub fn updates_with_warnings_config(
     packages.dedup_by(|a, b| a.name == b.name);
     Ok((packages, warning))
 }
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && name

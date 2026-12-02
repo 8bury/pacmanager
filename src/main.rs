@@ -10,7 +10,7 @@ fn main() -> eframe::Result {
     }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-expand IDS] [--demo-confirm] [--demo-settings] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, news, categories ou maintenance.\n  --demo-expand IDS Abre seções e notícias na prévia, separadas por vírgula: orphans, cache, pacnew, history, news1, news2.\n  --demo-settings Abre o popover de ajustes na prévia."
+            "PacManager\n\nUso: pacmanager [--theme light|dark|system] [--lang pt|en|system] [--demo] [--demo-app NOME] [--demo-tab ABA] [--demo-search TEXTO] [--demo-expand IDS] [--demo-confirm] [--demo-settings] [--check] [--help]\n  --theme Escolhe o tema nesta execução, sem salvar.\n  --lang  Escolhe o idioma nesta execução, sem salvar.\n  --check Verifica o backend sem alterar pacotes.\n  --demo  Abre uma prévia com dados fictícios, sem consultar ou alterar o sistema.\n  --demo-tab ABA Abre a prévia em explore, installed, updates, news, categories ou maintenance.\n  --demo-expand IDS Abre seções e notícias na prévia, separadas por vírgula: orphans, cache, pacnew, history, news1, news2, comments (os comentários do pacote do AUR aberto).\n  --demo-settings Abre o popover de ajustes na prévia."
         );
         return Ok(());
     }

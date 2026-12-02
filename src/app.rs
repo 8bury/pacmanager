@@ -1,7 +1,7 @@
 use crate::design;
 use eframe::egui::{self, Color32, Rect, RichText};
 use pacmanager::{
-    backend, catalog, config,
+    aur_comments, backend, catalog, config,
     i18n::{self, Lang, LangPreference},
     maintenance,
     model::{
@@ -93,6 +93,8 @@ enum Message {
     Operation(Result<(), String>),
     News(Result<news::NewsFeed, String>),
     Details(u64, Result<PackageDetails, String>),
+    /// Comentários do AUR, com o pedido e o deslocamento que os pediu.
+    AurComments(u64, usize, Result<aur_comments::AurCommentsPage, String>),
     Screenshot(String, String, Result<Vec<u8>, String>),
     OptionalDep(String, Option<Package>),
     Maintenance(maintenance::MaintenanceReport),
@@ -164,6 +166,17 @@ pub struct Store {
     details_error: Option<String>,
     details_loading: bool,
     details_request_id: u64,
+    /// Comentários do AUR do pacote aberto, na ordem em que a página os mostra.
+    aur_comments: Vec<aur_comments::AurComment>,
+    aur_comments_loading: bool,
+    aur_comments_error: Option<String>,
+    /// Deslocamento da próxima página de comentários a pedir ao AUR.
+    aur_comments_next: usize,
+    aur_comments_has_more: bool,
+    aur_comments_request_id: u64,
+    /// Traz os comentários para o topo no próximo frame (`--demo-expand
+    /// comments`), para a captura mostrá-los.
+    aur_comments_scroll: bool,
     deps_expanded: bool,
     screenshots: Vec<(String, egui::TextureHandle)>,
     screenshots_pending: HashSet<String>,
@@ -289,6 +302,13 @@ impl Store {
             details_error: None,
             details_loading: false,
             details_request_id: 0,
+            aur_comments: vec![],
+            aur_comments_loading: false,
+            aur_comments_error: None,
+            aur_comments_next: 0,
+            aur_comments_has_more: false,
+            aur_comments_request_id: 0,
+            aur_comments_scroll: false,
             deps_expanded: false,
             screenshots: vec![],
             screenshots_pending: HashSet::new(),
@@ -429,28 +449,63 @@ impl Store {
         self.details_error = None;
         self.details_loading = false;
         self.details_request_id += 1;
+        self.reset_comments();
         self.deps_expanded = false;
         self.screenshots.clear();
         self.screenshots_pending.clear();
     }
+    /// Esquece os comentários do pacote anterior: um pacote novo nunca herda a
+    /// lista, o erro nem o deslocamento do outro.
+    fn reset_comments(&mut self) {
+        self.aur_comments.clear();
+        self.aur_comments_loading = false;
+        self.aur_comments_error = None;
+        self.aur_comments_next = 0;
+        self.aur_comments_has_more = false;
+        self.aur_comments_request_id += 1;
+    }
+    /// Pede uma página de comentários do AUR. A primeira substitui a lista; as
+    /// seguintes entram depois dela.
+    fn load_comments(&mut self, name: String, offset: usize) {
+        if self.demo {
+            return;
+        }
+        self.aur_comments_loading = true;
+        if offset == 0 {
+            self.aur_comments_error = None;
+        }
+        self.aur_comments_request_id += 1;
+        let request_id = self.aur_comments_request_id;
+        self.worker(move || {
+            Message::AurComments(request_id, offset, aur_comments::fetch(&name, offset))
+        });
+    }
     fn open_package(&mut self, mut package: Package) {
         package.installed_version = self.installed_versions.get(&package.name).cloned();
         let name = package.name.clone();
+        let aur = package.source == Source::Aur;
         self.selected = Some(package.clone());
         self.details = None;
         self.details_error = None;
         self.details_loading = true;
         self.details_request_id += 1;
+        self.reset_comments();
         self.deps_expanded = false;
         self.screenshots.clear();
         self.screenshots_pending.clear();
         if self.demo {
             self.details = Some(demo_details(&package));
             self.details_loading = false;
+            if aur {
+                self.aur_comments = demo_comments();
+            }
             return;
         }
         let request_id = self.details_request_id;
         self.worker(move || Message::Details(request_id, backend::package_details(&package)));
+        if aur {
+            self.load_comments(name.clone(), 0);
+        }
         let urls: Vec<String> = self
             .catalog
             .metadata
@@ -492,8 +547,9 @@ impl Store {
         })
     }
     /// Abre na prévia as seções pedidas por `--demo-expand`, para capturas de
-    /// tela: ids da manutenção (`orphans`, `cache`, `pacnew`, `history`) e
-    /// notícias por posição (`news1`, `news2`, ...).
+    /// tela: ids da manutenção (`orphans`, `cache`, `pacnew`, `history`),
+    /// notícias por posição (`news1`, `news2`, ...) e os comentários do pacote
+    /// do AUR aberto (`comments`).
     pub fn open_demo_expand(&mut self, list: &str) {
         if !self.demo {
             return;
@@ -501,6 +557,10 @@ impl Store {
         for id in list.split(',').map(str::trim) {
             if let Some(section) = MAINTENANCE_SECTIONS.iter().find(|section| **section == id) {
                 self.maintenance_open.insert(section);
+                continue;
+            }
+            if id == "comments" {
+                self.aur_comments_scroll = true;
                 continue;
             }
             let index = id
@@ -1032,6 +1092,113 @@ impl Store {
             if let Some(name) = install {
                 self.install_optional(&name);
             }
+        }
+        // Só o AUR tem comentários de usuários: os repositórios oficiais não
+        // fornecem nada parecido.
+        if package.source == Source::Aur {
+            ui.add_space(24.0);
+            self.aur_comments_section(ui, package);
+        }
+    }
+    /// Comentários do AUR: aviso de que não têm revisão oficial, a lista de
+    /// comentários e o rodapé com "Carregar mais" e o link para o AUR.
+    fn aur_comments_section(&mut self, ui: &mut egui::Ui, package: &Package) {
+        let s = self.s();
+        let colors = design::palette(ui.ctx());
+        // A prévia (`--demo-expand comments`) traz a seção para o topo, para a
+        // captura mostrá-la sem rolar até ela.
+        let scroll = std::mem::take(&mut self.aur_comments_scroll);
+        let anchor = ui.next_widget_position();
+        section_title(ui, s.section_aur_comments);
+        if scroll {
+            ui.scroll_to_rect(
+                egui::Rect::from_min_size(anchor, egui::Vec2::splat(1.0)),
+                Some(egui::Align::TOP),
+            );
+        }
+        ui.add_space(8.0);
+        let comments = self.aur_comments.clone();
+        let loading = self.aur_comments_loading;
+        let error = self.aur_comments_error.clone();
+        let has_more = self.aur_comments_has_more;
+        let mut open: Option<String> = None;
+        let mut retry = false;
+        let mut more = false;
+        if comments.is_empty() {
+            if loading {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(egui::Spinner::new().size(13.0));
+                    ui.label(
+                        design::text(design::TextRole::Callout, s.aur_comments_loading)
+                            .color(colors.secondary),
+                    );
+                });
+            } else if error.is_none() {
+                ui.add(
+                    egui::Label::new(
+                        design::text(design::TextRole::Callout, s.aur_comments_empty)
+                            .color(colors.secondary),
+                    )
+                    .wrap(),
+                );
+            }
+        } else {
+            design::group(ui, |ui| {
+                for (index, comment) in comments.iter().enumerate() {
+                    // O separador das listas agrupadas: 1 px no recuo de 14 px.
+                    if index > 0 {
+                        let width = ui.available_width();
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                egui::pos2(rect.left() + 14.0, rect.top()),
+                                rect.max,
+                            ),
+                            0.0,
+                            design::palette(ui.ctx()).separator,
+                        );
+                    }
+                    aur_comment(ui, comment, s, &mut open);
+                }
+            });
+        }
+        if let Some(error) = &error {
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(error)
+                        .size(design::TextRole::Callout.size())
+                        .color(colors.secondary),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            retry = design::subtle_button(ui, s.aur_comments_retry, true).clicked();
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            if has_more && !loading && error.is_none() {
+                more = design::Button::new(s.aur_comments_load_more)
+                    .small()
+                    .kind(design::ButtonKind::Neutral)
+                    .show(ui)
+                    .clicked();
+            }
+            if design::link_button(ui, s.aur_comments_view).clicked() {
+                open = Some(aur_comments::page_url(&package.name));
+            }
+        });
+        if let Some(url) = open {
+            self.open_link(&url);
+        }
+        // Sem uma resposta anterior o próximo deslocamento é zero, então a
+        // mesma repetição serve para a primeira página e para as seguintes.
+        if retry || more {
+            let offset = self.aur_comments_next;
+            self.load_comments(package.name.clone(), offset);
         }
     }
     /// Coluna da direita: pacote, mantenedor, site e dependências.
@@ -2251,6 +2418,28 @@ impl Store {
                     }
                 }
                 Message::Details(_, _) => {}
+                Message::AurComments(id, offset, result) if id == self.aur_comments_request_id => {
+                    self.aur_comments_loading = false;
+                    match result {
+                        Ok(page) => {
+                            // A primeira página substitui a lista; as outras
+                            // entram no fim, sem repetir um comentário.
+                            if offset == 0 {
+                                self.aur_comments.clear();
+                            }
+                            for comment in page.comments {
+                                if !self.aur_comments.iter().any(|known| known.id == comment.id) {
+                                    self.aur_comments.push(comment);
+                                }
+                            }
+                            self.aur_comments_next = offset + aur_comments::PAGE_SIZE;
+                            self.aur_comments_has_more = page.has_more;
+                            self.aur_comments_error = None;
+                        }
+                        Err(error) => self.aur_comments_error = Some(error),
+                    }
+                }
+                Message::AurComments(_, _, _) => {}
                 Message::Screenshot(name, url, result) => {
                     self.screenshots_pending.remove(&url);
                     let context = self.ctx.clone();
@@ -5801,11 +5990,22 @@ fn news_article(
         }
         return;
     }
-    for (index, block) in item.body.iter().enumerate() {
+    news_blocks(ui, &item.body, s, open);
+}
+
+/// Blocks of an article: paragraphs, hanging list items and command blocks.
+/// The AUR comments use them too, since they carry the same blocks.
+fn news_blocks(
+    ui: &mut egui::Ui,
+    blocks: &[news::NewsBlock],
+    s: &i18n::Strings,
+    open: &mut Option<String>,
+) {
+    for (index, block) in blocks.iter().enumerate() {
         // As margens do protótipo: 12 px depois de um parágrafo, 4 px entre
         // itens da mesma lista e 14 px depois da lista. Cada linha do corpo
         // ocupa exatamente 20 px, então a conta fecha sem compensações.
-        let space = match index.checked_sub(1).map(|index| &item.body[index]) {
+        let space = match index.checked_sub(1).map(|index| &blocks[index]) {
             None => 0.0,
             Some(news::NewsBlock::Paragraph(_)) => 12.0,
             Some(news::NewsBlock::ListItem(_)) => {
@@ -5826,6 +6026,62 @@ fn news_article(
             }
         }
     }
+}
+
+/// Um comentário do AUR: autor, data e as etiquetas de fixado e editado na
+/// primeira linha, o corpo abaixo com os mesmos blocos das notícias do Arch.
+fn aur_comment(
+    ui: &mut egui::Ui,
+    comment: &aur_comments::AurComment,
+    s: &i18n::Strings,
+    open: &mut Option<String>,
+) {
+    let colors = design::palette(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            // O escopo pelo id do comentário separa os ids dos blocos de código
+            // de dois comentários diferentes.
+            ui.push_id(("aur_comment", comment.id), |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(
+                        egui::Label::new(
+                            design::headline(&comment.author, design::TextRole::Headline.size())
+                                .color(colors.text),
+                        )
+                        .selectable(false),
+                    );
+                    if !comment.date.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&comment.date)
+                                    .size(12.0)
+                                    .color(colors.secondary),
+                            )
+                            .selectable(false),
+                        );
+                    }
+                    if comment.pinned {
+                        design::neutral_tag(ui, s.aur_comments_pinned);
+                    }
+                    if comment.edited {
+                        design::neutral_tag(ui, s.aur_comments_edited);
+                    }
+                });
+                if !comment.body.is_empty() {
+                    ui.add_space(8.0);
+                    news_blocks(ui, &comment.body, s, open);
+                }
+            });
+        });
 }
 
 /// O protótipo centraliza o texto na caixa de 20 px de cada linha e o egui
@@ -7572,6 +7828,59 @@ fn demo_package(name: &str) -> Package {
 }
 /// Realistic details for `--demo`, including an orphaned out of date AUR
 /// package so the security context can be reviewed.
+/// Comentários fictícios da prévia: um fixado, um com comando para copiar e um
+/// editado, para a seção aparecer inteira sem consultar o AUR.
+fn demo_comments() -> Vec<aur_comments::AurComment> {
+    fn plain(text: &str) -> news::NewsSpan {
+        news::NewsSpan {
+            text: text.into(),
+            ..news::NewsSpan::default()
+        }
+    }
+    vec![
+        aur_comments::AurComment {
+            id: 1_050_001,
+            author: "demo".into(),
+            date: "2026-03-08 18:12 (UTC)".into(),
+            edited: false,
+            pinned: true,
+            body: vec![
+                news::NewsBlock::Paragraph(vec![plain(
+                    "Before reporting a build failure, rebuild the package with the \
+                     current toolchain. Most reports are a stale build directory.",
+                )]),
+                news::NewsBlock::Paragraph(vec![plain(
+                    "Support happens in the upstream tracker, not here.",
+                )]),
+            ],
+        },
+        aur_comments::AurComment {
+            id: 1_050_002,
+            author: "marina".into(),
+            date: "2026-03-12 09:41 (UTC)".into(),
+            edited: false,
+            pinned: false,
+            body: vec![
+                news::NewsBlock::Paragraph(vec![plain(
+                    "The build failed after the last update of the dependencies. \
+                     Cleaning the cache solved it:",
+                )]),
+                news::NewsBlock::Code("yay -Sc && yay -Syu".into()),
+            ],
+        },
+        aur_comments::AurComment {
+            id: 1_050_003,
+            author: "tiago".into(),
+            date: "2026-03-15 21:03 (UTC)".into(),
+            edited: true,
+            pinned: false,
+            body: vec![news::NewsBlock::Paragraph(vec![plain(
+                "Works fine on a clean install, including the command line tools.",
+            )])],
+        },
+    ]
+}
+
 fn demo_details(package: &Package) -> PackageDetails {
     let mut details = PackageDetails {
         download_size: Some("12.4 MiB".into()),
@@ -10311,6 +10620,54 @@ mod tests {
             output.textures_delta.clear();
         }
         assert!(checked, "the checkbox toggles the clean removal");
+    }
+    #[test]
+    fn aur_package_page_shows_the_comments_without_duplicate_ids() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        store.open_demo_package("spotify");
+        let package = store.selected.clone().unwrap();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 2600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| store.package_page(ui, &package),
+        );
+        output.textures_delta.clear();
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|clipped| id_diagnostics(&clipped.shape)),
+            "two comments with a command must not share widget ids"
+        );
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        for expected in [
+            "Comentários do AUR",
+            "FIXADO",
+            "EDITADO",
+            "yay -Sc && yay -Syu",
+            "Ver no AUR",
+        ] {
+            assert!(shows(&texts, expected), "missing {expected}: {texts:?}");
+        }
+        // Os pacotes dos repositórios oficiais não ganham a seção.
+        store.open_demo_package("gimp");
+        let package = store.selected.clone().unwrap();
+        let texts = render(&ctx, |ui| store.package_page(ui, &package));
+        assert!(
+            !shows(&texts, "Comentários do AUR"),
+            "official packages have no comments: {texts:?}"
+        );
     }
     #[test]
     fn package_page_shows_aur_callouts_information_and_actions() {

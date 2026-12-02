@@ -1,0 +1,98 @@
+<div class="comments package-comments">
+    <div class="comments-header">
+        <h3>
+            <span class="text">Pinned Comments</span>
+            <span class="arrow"></span>
+        </h3>
+    </div>
+
+<h4 id="comment-1051655" class="comment-header">
+
+    jguer commented on <a href="#comment-1051655" class="date">2025-12-14 20:11 (UTC)</a>
+
+</h4>
+
+<div id="comment-1051655-content" class="article-content">
+<div>
+<p>yay: error while loading shared libraries: libalpm.so.15: cannot open shared object file: No such file or directory</p>
+<p>all v12.5.7 binaries are compiled against pacman's 7.1 libalpm.</p>
+<p>If you updated pacman separately from yay you'll need to run either of these (yay or yay-bin)</p>
+<pre><code>sudo pacman -S --needed git base-devel
+git clone https://aur.archlinux.org/yay.git
+cd yay
+makepkg -si
+</code></pre>
+<p>or</p>
+<pre><code>sudo pacman -S --needed git base-devel
+git clone https://aur.archlinux.org/yay-bin.git
+cd yay-bin
+makepkg -si
+</code></pre>
+</div>
+</div>
+
+<h4 id="comment-690375" class="comment-header">
+
+    jguer commented on <a href="#comment-690375" class="date">2019-04-16 14:08 (UTC)</a>
+
+</h4>
+
+<div id="comment-690375-content" class="article-content">
+<div>
+<p>I cannot delete the spam comments appearing regularly in this page, which has also led me to disable notifications from here. I remind that the best way to receive support or report a problem is through the Upstream URL.</p>
+</div>
+</div>
+
+</div>
+
+<div class="comments package-comments">
+    <div class="comments-header">
+        <h3>
+            <span class="text">Latest Comments</span>
+            <span class="arrow"></span>
+        </h3>
+
+        <p class="comments-header-nav">
+              <span class="page">1</span>&nbsp<a class="page" href="?O=10">2</a>&nbsp<a class="page" href="?O=20">3</a>&nbsp..&nbsp<a class="page" href="?O=370">38</a> <a class="page" href="?O=10">Next ›</a> <a class="page" href="?O=370">Last »</a>
+        </p>
+
+    </div>
+
+<h4 id="comment-1089903" class="comment-header">
+
+    <a href="/account/PhotonX">PhotonX</a> commented on <a href="#comment-1089903" class="date">2026-11-04 09:20 (UTC)</a>
+
+<span class="edited">
+    (edited on 2026-11-04 09:20 (UTC) by <a href="/account/PhotonX">PhotonX</a>)
+</span>
+
+</h4>
+
+<div id="comment-1089903-content" class="article-content">
+<div>
+<p>When trying to rebuild compiz-easy-patch after another protobuf update, I get, after all patches successfully apply:</p>
+<pre><code>==&gt; Sources are ready.
+ -&gt; error making: compiz-easy-patch-cannot find package name: [compiz 0.9.14.2.tar.xz...]
+</code></pre>
+<p>Probably not a compiz issue, because makepkg successfully builds the package, while yay fails. There is the file "compiz-0.9.14.2.tar.xz" (with a minus after "compiz"), but yay seems to search for one with a space in the file name for some reason...</p>
+</div>
+</div>
+
+<h4 id="comment-1089321" class="comment-header">
+
+    the-k commented on <a href="#comment-1089321" class="date">2026-10-28 16:47 (UTC)</a>
+
+</h4>
+
+<div id="comment-1089321-content" class="article-content">
+<div>
+<p>The upgrade needs two steps before the helper works again:</p>
+<ul>
+<li>Rebuild <code>yay</code> against the new <code>pacman</code>.</li>
+<li>Then run <code>yay -Syu</code> as usual.</li>
+</ul>
+<p>More details in the <a href="https://aur.archlinux.org/packages/yay">package page</a>.</p>
+</div>
+</div>
+
+</div>
