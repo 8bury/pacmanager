@@ -193,6 +193,14 @@ strings! {
     section_required_by => "Necessário para", "Required by";
     section_related => "Aplicativos relacionados", "Related applications";
     loading_details => "Carregando detalhes…", "Loading details…";
+    section_aur_comments => "Comentários do AUR", "AUR comments";
+    aur_comments_pinned => "fixado", "pinned";
+    aur_comments_edited => "editado", "edited";
+    aur_comments_empty => "Nenhum comentário ainda.", "No comments yet.";
+    aur_comments_loading => "Carregando comentários…", "Loading comments…";
+    aur_comments_load_more => "Carregar mais", "Load more";
+    aur_comments_retry => "Tentar novamente", "Retry";
+    aur_comments_view => "Ver no AUR", "View on AUR";
     open_link_failed => "Não foi possível abrir o link", "Could not open the link";
     source_aur => "Comunidade · AUR", "Community · AUR";
     source_external => "Origem externa", "External source";
