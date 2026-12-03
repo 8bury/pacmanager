@@ -70,8 +70,9 @@ pub enum Operation {
     Remove(Package),
     RemoveRecursive(Package),
     Update(Package),
+    /// Várias atualizações do AUR numa única transação do auxiliar.
+    UpdateAur(Vec<Package>),
     Upgrade,
-    SyncRepositories,
     Batch {
         install: Vec<Package>,
         remove: Vec<Package>,

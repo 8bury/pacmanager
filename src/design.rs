@@ -1001,6 +1001,57 @@ pub fn switch_row(ui: &mut egui::Ui, on: &mut bool, title: &str, detail: &str) -
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Caixa de seleção solta de 18 px, para o começo de uma linha. O rótulo fica
+/// só para o leitor de tela: a linha já mostra o nome.
+pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Response {
+    let (rect, mut response) =
+        ui.allocate_exact_size(Vec2::splat(CHECKBOX_SIZE), egui::Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, label)
+    });
+    draw_checkbox(ui, &response, rect, *checked);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+const CHECKBOX_SIZE: f32 = 18.0;
+
+/// O quadrado da caixa de seleção, com o mesmo desenho nas duas formas.
+fn draw_checkbox(ui: &egui::Ui, response: &Response, box_rect: Rect, checked: bool) {
+    let colors = palette(ui.ctx());
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("checked"), checked, 0.12);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && ui.is_enabled(),
+        0.12,
+    );
+    let fill = colors.control.lerp_to_gamma(colors.accent, t);
+    // O fio do `separator` some no fundo do grupo no tema claro; o contorno
+    // vazio usa o tom do texto terciário para a caixa aparecer.
+    let rest_border = colors.tertiary.lerp_to_gamma(colors.accent, hover * 0.6);
+    let border = rest_border.lerp_to_gamma(colors.accent, t);
+    ui.painter().rect_filled(box_rect, 5, fill);
+    ui.painter().rect_stroke(
+        box_rect,
+        5,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    if t > 0.0 {
+        draw_symbol(
+            ui.painter(),
+            box_rect.shrink(3.5),
+            NavIcon::Check,
+            Color32::WHITE.gamma_multiply(t),
+        );
+    }
+}
+
 /// Linha de confirmação com caixa de seleção desenhada.
 pub fn checkbox_row(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Response {
     let colors = palette(ui.ctx());
@@ -1022,34 +1073,9 @@ pub fn checkbox_row(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Respo
     });
     let box_rect = Rect::from_center_size(
         egui::pos2(rect.left() + 9.0, rect.center().y),
-        Vec2::splat(18.0),
+        Vec2::splat(CHECKBOX_SIZE),
     );
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("checked"), *checked, 0.12);
-    let hover = ui.ctx().animate_bool_with_time(
-        response.id.with("hover"),
-        response.hovered() && ui.is_enabled(),
-        0.12,
-    );
-    let fill = colors.control.lerp_to_gamma(colors.accent, t);
-    let rest_border = colors.separator.lerp_to_gamma(colors.accent, hover * 0.6);
-    let border = rest_border.lerp_to_gamma(colors.accent, t);
-    ui.painter().rect_filled(box_rect, 5, fill);
-    ui.painter().rect_stroke(
-        box_rect,
-        5,
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    if t > 0.0 {
-        draw_symbol(
-            ui.painter(),
-            box_rect.shrink(3.5),
-            NavIcon::Check,
-            Color32::WHITE.gamma_multiply(t),
-        );
-    }
+    draw_checkbox(ui, &response, box_rect, *checked);
     let text = if ui.is_enabled() {
         colors.text
     } else {
@@ -1330,6 +1356,55 @@ pub fn group_label(ui: &mut egui::Ui, title: &str, right: &str) {
             colors.secondary,
         );
     }
+}
+
+/// Como `group_label`, mas com controles à direita, antes do contador.
+pub fn group_label_with<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    right: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let colors = palette(ui.ctx());
+    // O título e o contador ficam na mesma altura de `group_label`; os botões
+    // de 24 px se centram nessa linha e deixam 8 px de folga até a lista.
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 29.0), egui::Sense::hover());
+    let line_y = rect.top() + 8.5;
+    ui.painter().text(
+        egui::pos2(rect.left() + 14.0, line_y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        semibold_font(TextRole::Headline.size()),
+        colors.secondary,
+    );
+    let mut controls_right = rect.right() - 14.0;
+    if !right.is_empty() {
+        let galley = ui.painter().layout_no_wrap(
+            right.to_owned(),
+            egui::FontId::proportional(TextRole::Callout.size()),
+            colors.secondary,
+        );
+        let size = galley.size();
+        ui.painter().galley(
+            egui::pos2(rect.right() - 14.0 - size.x, line_y - size.y * 0.5),
+            galley,
+            colors.secondary,
+        );
+        controls_right -= size.x + 12.0;
+    }
+    let max_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 14.0, line_y - 12.0),
+        egui::pos2(controls_right, line_y + 12.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("group_label", title))
+            .max_rect(max_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 10.0;
+    add(&mut child)
 }
 
 /// Estado curto de uma linha: texto, atenção, sucesso ou carregando.

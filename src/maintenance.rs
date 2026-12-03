@@ -5,6 +5,7 @@
 //! broken section never hides the others.
 
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs,
@@ -32,12 +33,35 @@ pub struct OrphanPackage {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
+    /// Tamanho e arquivos do cache do pacman: uso, não espaço liberável.
     pub pacman_bytes: u64,
     pub pacman_files: usize,
+    /// Tamanho e arquivos dos caches dos auxiliares do AUR, também uso.
     pub aur_bytes: u64,
     pub aur_files: usize,
+    /// O que `paccache -r` apagaria, mantendo as 3 versões mais recentes.
+    pub old_bytes: u64,
+    pub old_files: usize,
+    /// O que `pacman -Sc` apagaria: pacotes guardados que não estão instalados.
+    pub unused_bytes: u64,
+    pub unused_files: usize,
+    /// União das duas listas acima, para um arquivo não contar duas vezes.
+    pub pacman_reclaim_bytes: u64,
+    pub pacman_reclaim_files: usize,
+    /// Diretórios de compilação no cache do AUR de pacotes que não existem mais.
+    pub aur_reclaim_bytes: u64,
+    pub aur_reclaim_files: usize,
     pub has_paccache: bool,
     pub aur_cache_dirs: Vec<String>,
+}
+
+impl CacheStats {
+    /// Espaço que as limpezas realmente liberam. O uso bruto do cache não serve
+    /// para isso: numa instalação comum quase todo arquivo guardado é a versão
+    /// instalada, que nenhuma das limpezas apaga.
+    pub fn reclaimable_bytes(&self) -> u64 {
+        self.pacman_reclaim_bytes + self.aur_reclaim_bytes
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,20 +266,40 @@ fn cache_stats() -> CacheScan {
         stats: CacheStats::default(),
         warnings: Vec::new(),
     };
-    for path in aur_cache_paths() {
-        let (bytes, files) = dir_usage(&path);
+    let aur_dirs = aur_cache_paths();
+    let foreign = if aur_dirs.is_empty() {
+        None
+    } else {
+        installed_foreign(&mut scan.warnings)
+    };
+    for path in &aur_dirs {
+        let (bytes, files) = dir_usage(path);
         scan.stats.aur_bytes += bytes;
         scan.stats.aur_files += files;
         scan.stats
             .aur_cache_dirs
             .push(path.to_string_lossy().into_owned());
+        let Some(foreign) = &foreign else {
+            continue;
+        };
+        let (bytes, files) = aur_reclaim(path, foreign);
+        scan.stats.aur_reclaim_bytes += bytes;
+        scan.stats.aur_reclaim_files += files;
     }
+    scan.stats.has_paccache = available("paccache");
     let pacman = Path::new(PACMAN_CACHE);
     match fs::symlink_metadata(pacman) {
         Ok(metadata) if metadata.is_dir() => {
             let (bytes, files) = dir_usage(pacman);
             scan.stats.pacman_bytes = bytes;
             scan.stats.pacman_files = files;
+            let reclaim = pacman_reclaim(pacman, &mut scan.warnings);
+            scan.stats.old_bytes = reclaim.old.0;
+            scan.stats.old_files = reclaim.old.1;
+            scan.stats.unused_bytes = reclaim.unused.0;
+            scan.stats.unused_files = reclaim.unused.1;
+            scan.stats.pacman_reclaim_bytes = reclaim.union.0;
+            scan.stats.pacman_reclaim_files = reclaim.union.1;
         }
         Ok(_) => scan
             .warnings
@@ -264,8 +308,251 @@ fn cache_stats() -> CacheScan {
             "Cache do pacman indisponível ({PACMAN_CACHE}): {error}"
         )),
     }
-    scan.stats.has_paccache = available("paccache");
     scan
+}
+
+/// O que cada limpeza do cache do pacman apagaria, em bytes e arquivos. A união
+/// existe porque as duas listas se sobrepõem: uma versão antiga de um pacote
+/// desinstalado aparece nas duas.
+struct PacmanReclaim {
+    old: (u64, usize),
+    unused: (u64, usize),
+    union: (u64, usize),
+}
+
+fn pacman_reclaim(dir: &Path, warnings: &mut Vec<String>) -> PacmanReclaim {
+    let old = old_candidates(dir, warnings);
+    let unused = installed_packages(warnings)
+        .map(|installed| unused_cache_files(dir, &installed))
+        .unwrap_or_default();
+    let mut union: Vec<String> = old.iter().chain(&unused).cloned().collect();
+    union.sort();
+    union.dedup();
+    PacmanReclaim {
+        old: files_usage(dir, &old),
+        unused: files_usage(dir, &unused),
+        union: files_usage(dir, &union),
+    }
+}
+
+/// Arquivos que `paccache -r` apagaria, com a mesma regra que o botão executa:
+/// guardar as 3 versões mais recentes de cada pacote.
+fn old_candidates(dir: &Path, warnings: &mut Vec<String>) -> Vec<String> {
+    let Some(dir) = dir.to_str() else {
+        return Vec::new();
+    };
+    if !available("paccache") {
+        return Vec::new();
+    }
+    match run("paccache", ["-dvk3", "--nocolor", "-c", dir]) {
+        Ok(output) if output.status.success() => {
+            parse_paccache_candidates(&String::from_utf8_lossy(&output.stdout))
+        }
+        Ok(output) => {
+            warnings.push(format!(
+                "Não foi possível consultar o paccache: {}",
+                failure("paccache", &output)
+            ));
+            Vec::new()
+        }
+        Err(error) => {
+            warnings.push(error);
+            Vec::new()
+        }
+    }
+}
+
+/// Pacotes instalados, como `pacman -Qmq` lista os que vêm do AUR.
+fn installed_foreign(warnings: &mut Vec<String>) -> Option<HashSet<String>> {
+    let text = query_listing(
+        "pacman",
+        &["-Qmq"],
+        "os pacotes instalados do AUR",
+        warnings,
+    )?;
+    Some(parse_names(&text))
+}
+
+/// Pares `(nome, versão)` de tudo que está instalado, vindos de `pacman -Q`.
+fn installed_packages(warnings: &mut Vec<String>) -> Option<HashSet<(String, String)>> {
+    let text = query_listing("pacman", &["-Q"], "os pacotes instalados", warnings)?;
+    Some(parse_installed_packages(&text))
+}
+
+/// Roda uma consulta cuja saída é uma lista. O `pacman -Q` sai com código 1 e
+/// nada escrito quando nenhum pacote casa, o que não é um erro.
+fn query_listing(
+    program: &str,
+    args: &[&str],
+    subject: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let output = match run(program, args) {
+        Ok(output) => output,
+        Err(error) => {
+            warnings.push(error);
+            return None;
+        }
+    };
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    let empty = listing.is_empty() && output.stderr.is_empty();
+    if !output.status.success() && !empty {
+        warnings.push(format!(
+            "Não foi possível listar {subject}: {}",
+            failure(program, &output)
+        ));
+        return None;
+    }
+    Some(listing)
+}
+
+/// Nomes de pacote, um por linha, como `pacman -Qmq` imprime.
+pub fn parse_names(text: &str) -> HashSet<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('-'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Pares `(nome, versão)` no formato de uma linha de `pacman -Q`.
+pub fn parse_installed_packages(text: &str) -> HashSet<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let name = parts.next()?;
+            let version = parts.next()?;
+            Some((name.to_owned(), version.to_owned()))
+        })
+        .collect()
+}
+
+/// Nomes dos arquivos de pacote que o `paccache` imprimiria no modo dry run.
+/// A lista fica entre a linha "Candidate packages:" e a linha em branco que a
+/// fecha; sem candidatos o `paccache` não lista nada.
+pub fn parse_paccache_candidates(text: &str) -> Vec<String> {
+    let text = strip_ansi(text);
+    let mut names = Vec::new();
+    let mut listing = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if listing {
+            if line.is_empty() || line.starts_with("==>") {
+                break;
+            }
+            // Só o nome do arquivo interessa; nada de caminho.
+            if line.contains(['/', '\\']) {
+                continue;
+            }
+            names.push(line.to_owned());
+            continue;
+        }
+        let heading = line.trim_start_matches(['=', '>']).trim();
+        if heading.eq_ignore_ascii_case("Candidate packages:") {
+            listing = true;
+        }
+    }
+    names
+}
+
+/// Remove as sequências de cor ANSI que o `paccache` imprime quando não é
+/// chamado com `--nocolor`.
+pub fn strip_ansi(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('\u{1b}') {
+        plain.push_str(&rest[..index]);
+        rest = &rest[index + 1..];
+        if let Some(after) = rest.strip_prefix('[') {
+            match after.find(|ch: char| ('@'..='~').contains(&ch)) {
+                Some(end) => rest = &after[end + 1..],
+                None => rest = "",
+            }
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// Nome do arquivo de cache e a versão a que ele pertence. A assinatura usa o
+/// mesmo nome, então ela é contada junto com o pacote.
+pub fn cache_file_package(file: &str) -> Option<(String, String)> {
+    let file = file.strip_suffix(".sig").unwrap_or(file);
+    let (stem, _) = file.split_once(".pkg.tar")?;
+    let mut parts = stem.rsplitn(4, '-');
+    let _arch = parts.next()?;
+    let pkgrel = parts.next()?;
+    let pkgver = parts.next()?;
+    let name = parts.next()?;
+    let valid = [name, pkgver, pkgrel]
+        .iter()
+        .all(|part| !part.is_empty() && !part.chars().any(char::is_whitespace));
+    valid.then(|| (name.to_owned(), format!("{pkgver}-{pkgrel}")))
+}
+
+/// Arquivos do cache do pacman que o `pacman -Sc` apagaria: os de pacotes cuja
+/// versão exata não está instalada. Diretórios e outros arquivos ficam de fora.
+pub fn unused_cache_files(dir: &Path, installed: &HashSet<(String, String)>) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let (package, version) = cache_file_package(name)?;
+            (!installed.contains(&(package, version))).then(|| name.to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Diretórios de compilação, num cache de auxiliar do AUR, de pacotes que não
+/// estão mais instalados. Arquivos soltos no topo, como `completion.cache`, não
+/// são apagados por limpeza nenhuma e por isso não contam.
+fn aur_reclaim(path: &Path, foreign: &HashSet<String>) -> (u64, usize) {
+    let Ok(entries) = fs::read_dir(path) else {
+        return (0, 0);
+    };
+    let mut bytes = 0;
+    let mut files = 0;
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if foreign.contains(name) {
+            continue;
+        }
+        let (size, count) = dir_usage(&entry.path());
+        bytes += size;
+        files += count;
+    }
+    (bytes, files)
+}
+
+/// Soma o tamanho dos arquivos nomeados em `dir`; o que sumiu no meio do
+/// caminho conta zero.
+fn files_usage(dir: &Path, names: &[String]) -> (u64, usize) {
+    let mut bytes = 0;
+    let mut files = 0;
+    for name in names {
+        let Ok(metadata) = fs::symlink_metadata(dir.join(name)) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        bytes += metadata.len();
+        files += 1;
+    }
+    (bytes, files)
 }
 
 fn cache_home() -> Option<PathBuf> {
@@ -618,6 +905,14 @@ pub fn demo() -> MaintenanceReport {
             pacman_files: 96,
             aur_bytes: 440_401_920,
             aur_files: 148,
+            old_bytes: 96_468_992,
+            old_files: 6,
+            unused_bytes: 134_217_728,
+            unused_files: 8,
+            pacman_reclaim_bytes: 134_217_728,
+            pacman_reclaim_files: 8,
+            aur_reclaim_bytes: 268_435_456,
+            aur_reclaim_files: 92,
             has_paccache: true,
             aur_cache_dirs: vec!["/home/usuario/.cache/yay".into()],
         },
@@ -856,7 +1151,186 @@ Installed Size  : 104.69 KiB
         assert!(report.warnings.is_empty());
         assert_eq!(format_bytes(report.cache.pacman_bytes), "1.40 GiB");
         assert_eq!(format_bytes(report.cache.aur_bytes), "420.0 MiB");
+        assert_eq!(format_bytes(report.cache.old_bytes), "92.0 MiB");
+        assert_eq!(format_bytes(report.cache.unused_bytes), "128.0 MiB");
+        assert_eq!(format_bytes(report.cache.aur_reclaim_bytes), "256.0 MiB");
+        assert_eq!(
+            report.cache.pacman_reclaim_bytes, report.cache.unused_bytes,
+            "every old version is also an uninstalled one, so the union adds up to it"
+        );
+        assert_eq!(
+            format_bytes(report.cache.reclaimable_bytes()),
+            "384.0 MiB",
+            "the demo can free something with every action"
+        );
+        for (bytes, files) in [
+            (report.cache.old_bytes, report.cache.old_files),
+            (report.cache.unused_bytes, report.cache.unused_files),
+            (
+                report.cache.pacman_reclaim_bytes,
+                report.cache.pacman_reclaim_files,
+            ),
+            (
+                report.cache.aur_reclaim_bytes,
+                report.cache.aur_reclaim_files,
+            ),
+        ] {
+            assert!(bytes > 0 && files > 0, "every action has work to do");
+        }
         assert!(report.history[0].date >= report.history[7].date);
+    }
+
+    #[test]
+    fn parses_the_candidates_a_dry_run_lists() {
+        let output = "\
+==> Candidate packages:
+foo-1.0-1-x86_64.pkg.tar.zst
+foo-1.0-1-x86_64.pkg.tar.zst.sig
+
+==> finished dry run: 1 candidates (disk space saved: 4 B)
+";
+        assert_eq!(
+            parse_paccache_candidates(output),
+            [
+                "foo-1.0-1-x86_64.pkg.tar.zst",
+                "foo-1.0-1-x86_64.pkg.tar.zst.sig"
+            ]
+        );
+        assert_eq!(
+            parse_paccache_candidates("==> no candidate packages found for pruning\n"),
+            Vec::<String>::new()
+        );
+        assert!(parse_paccache_candidates("").is_empty());
+        assert!(
+            parse_paccache_candidates("==> Candidate packages:\n\n==> finished\n").is_empty(),
+            "an empty list is not an error"
+        );
+        assert!(
+            parse_paccache_candidates(
+                "==> Candidate packages:\n/etc/pkg/foo-1.0-1-any.pkg.tar.zst\n\n==> finished\n"
+            )
+            .is_empty(),
+            "path-like entries are not names"
+        );
+    }
+
+    #[test]
+    fn coloured_candidates_are_read_as_plain_names() {
+        let coloured = "\u{1b}[1m==> Candidate packages:\u{1b}[0m\n\
+                        \u{1b}[32mfoo-1.0-1-any.pkg.tar.zst\u{1b}[0m\n\n\
+                        \u{1b}[1m==> finished dry run: 1 candidates (disk space saved: 4 B)\u{1b}[0m\n";
+        assert_eq!(
+            parse_paccache_candidates(coloured),
+            ["foo-1.0-1-any.pkg.tar.zst"]
+        );
+        assert_eq!(strip_ansi("sem cor"), "sem cor");
+        assert_eq!(strip_ansi("\u{1b}[1m\u{1b}[0m"), "");
+        assert_eq!(strip_ansi("corta \u{1b}[1"), "corta ");
+    }
+
+    #[test]
+    fn splits_a_cached_file_into_name_and_version() {
+        assert_eq!(
+            cache_file_package("foo-1.0-1-x86_64.pkg.tar.zst"),
+            Some(("foo".into(), "1.0-1".into()))
+        );
+        assert_eq!(
+            cache_file_package("foo-1.0-1-x86_64.pkg.tar.zst.sig"),
+            Some(("foo".into(), "1.0-1".into())),
+            "the signature belongs to the package"
+        );
+        assert_eq!(
+            cache_file_package("lib32-vkbasalt-0.9.5.6-4-x86_64.pkg.tar.zst"),
+            Some(("lib32-vkbasalt".into(), "0.9.5.6-4".into())),
+            "hyphens in the name survive"
+        );
+        assert_eq!(
+            cache_file_package("ffmpeg-2:7.1.1-1-x86_64.pkg.tar.zst"),
+            Some(("ffmpeg".into(), "2:7.1.1-1".into())),
+            "an epoch stays in the version"
+        );
+        assert_eq!(
+            cache_file_package("adwaita-cursors-51.0-1-any.pkg.tar.zst"),
+            Some(("adwaita-cursors".into(), "51.0-1".into()))
+        );
+        assert_eq!(cache_file_package("completion.cache"), None);
+        assert_eq!(cache_file_package("foo-1.0-x86_64.pkg.tar.zst"), None);
+        assert_eq!(cache_file_package("foo.pkg.tar.zst"), None);
+        assert_eq!(cache_file_package(""), None);
+    }
+
+    #[test]
+    fn reads_the_installed_packages() {
+        let installed = parse_installed_packages("7zip 26.06-1.1\naalib 1.4rc5-19.1\n\n  \n");
+        assert_eq!(installed.len(), 2);
+        assert!(installed.contains(&("7zip".into(), "26.06-1.1".into())));
+        assert!(parse_installed_packages("").is_empty());
+        assert!(parse_installed_packages("semversao\n").is_empty());
+
+        let foreign = parse_names("spotifast-bin\nyapfast\n\n");
+        assert_eq!(foreign.len(), 2);
+        assert!(foreign.contains("yapfast"));
+        assert!(parse_names("").is_empty());
+    }
+
+    #[test]
+    fn unused_cache_files_are_the_ones_not_installed() {
+        let root = temp_root("unused");
+        for name in [
+            "foo-1.0-1-x86_64.pkg.tar.zst",
+            "foo-1.0-1-x86_64.pkg.tar.zst.sig",
+            "foo-2.0-1-x86_64.pkg.tar.zst",
+            "bar-1.0-1-any.pkg.tar.zst",
+            "notes.txt",
+        ] {
+            fs::write(root.join(name), b"x").unwrap();
+        }
+        fs::create_dir(root.join("download-abc123")).unwrap();
+        fs::write(
+            root.join("download-abc123/foo-3.0-1-x86_64.pkg.tar.zst"),
+            b"x",
+        )
+        .unwrap();
+
+        let installed = parse_installed_packages("foo 1.0-1\n");
+        assert_eq!(
+            unused_cache_files(&root, &installed),
+            ["bar-1.0-1-any.pkg.tar.zst", "foo-2.0-1-x86_64.pkg.tar.zst"],
+            "the installed version stays and the older one goes"
+        );
+
+        let everything = parse_installed_packages("foo 1.0-1\nfoo 2.0-1\nbar 1.0-1\n");
+        assert!(unused_cache_files(&root, &everything).is_empty());
+        assert!(unused_cache_files(&root.join("missing"), &installed).is_empty());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn files_usage_counts_each_file_once() {
+        let root = temp_root("usage-names");
+        fs::write(root.join("a"), vec![1u8; 100]).unwrap();
+        fs::write(root.join("b"), vec![2u8; 24]).unwrap();
+        let names = ["a".to_owned(), "b".to_owned(), "missing".to_owned()];
+        assert_eq!(files_usage(&root, &names), (124, 2));
+        assert_eq!(files_usage(&root, &[]), (0, 0));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reclaimable_bytes_adds_both_caches() {
+        let mut cache = CacheStats::default();
+        assert_eq!(cache.reclaimable_bytes(), 0);
+        cache.pacman_bytes = 5_000;
+        cache.aur_bytes = 5_000;
+        assert_eq!(
+            cache.reclaimable_bytes(),
+            0,
+            "the raw usage never counts as reclaimable"
+        );
+        cache.pacman_reclaim_bytes = 1_000;
+        cache.aur_reclaim_bytes = 24;
+        assert_eq!(cache.reclaimable_bytes(), 1_024);
     }
 
     #[test]

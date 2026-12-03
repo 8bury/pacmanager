@@ -45,6 +45,7 @@ const TERMINALS: &[&str] = &[
 const AUR_HELPERS: &[&str] = &["yay", "paru"];
 const DEFAULT_AUR_HELPER: &str = "yay";
 const APPLICATIONS_DIR: &str = "/usr/share/applications/";
+const PACMAN_CACHE: &str = "/var/cache/pacman/pkg";
 
 /// Accepts a terminal name or an absolute executable path from `$TERMINAL` or the settings.
 fn terminal_name(value: &str) -> Option<String> {
@@ -568,34 +569,42 @@ pub(crate) fn search_unranked(
     Ok((packages, warning))
 }
 
-fn parse_updates(text: &str, aur: bool) -> Vec<Package> {
-    text.lines()
-        .filter_map(|line| {
-            let mut f = line.split_whitespace();
-            let name = f.next()?;
-            let old = f.next()?;
-            if f.next()? != "->" {
-                return None;
-            };
-            let new = f.next()?;
-            Some(Package {
-                name: name.into(),
-                display_name: name.into(),
-                version: new.into(),
-                description: String::new(),
-                source: if aur {
-                    Source::Aur
-                } else {
-                    Source::Official("official".into())
-                },
-                installed_version: Some(old.into()),
-                is_app: known_app(name),
-                icon_path: None,
-                aur_popularity: None,
-                desktop_file: None,
-            })
-        })
-        .collect()
+/// Each line is `name old -> new`, with a trailing `[ignored]` when pacman.conf
+/// skips the package. Ignored ones come back apart: `-Syu` never upgrades them.
+fn parse_updates(text: &str, aur: bool) -> (Vec<Package>, Vec<Package>) {
+    let mut packages = Vec::new();
+    let mut ignored = Vec::new();
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        let Some(name) = f.next() else { continue };
+        let Some(old) = f.next() else { continue };
+        if f.next() != Some("->") {
+            continue;
+        }
+        let Some(new) = f.next() else { continue };
+        let package = Package {
+            name: name.into(),
+            display_name: name.into(),
+            version: new.into(),
+            description: String::new(),
+            source: if aur {
+                Source::Aur
+            } else {
+                Source::Official("official".into())
+            },
+            installed_version: Some(old.into()),
+            is_app: known_app(name),
+            icon_path: None,
+            aur_popularity: None,
+            desktop_file: None,
+        };
+        if f.any(|token| token == "[ignored]") {
+            ignored.push(package);
+        } else {
+            packages.push(package);
+        }
+    }
+    (packages, ignored)
 }
 fn update_output(program: &str, args: &[&str]) -> Result<String, String> {
     let o = run(program, args)?;
@@ -610,11 +619,11 @@ fn update_output(program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 pub fn updates() -> Result<Vec<Package>, String> {
-    let (packages, warning) = updates_with_warnings()?;
-    if let Some(warning) = warning {
+    let updates = updates_with_warnings()?;
+    if let Some(warning) = updates.warning {
         return Err(warning);
     }
-    Ok(packages)
+    Ok(updates.packages)
 }
 /// `checkupdates` lists the same "name old -> new" lines as `pacman -Qu`, but it
 /// exits with 2 and no stderr when the system is already up to date.
@@ -632,14 +641,22 @@ fn checkupdates_output() -> Result<String, String> {
     ))
 }
 
-pub fn updates_with_warnings() -> Result<(Vec<Package>, Option<String>), String> {
+/// O que a verificação de atualizações encontrou: o que a atualização do
+/// sistema vai instalar, o que o `pacman.conf` manda ignorar e um aviso do
+/// auxiliar do AUR quando ele falha.
+#[derive(Debug, Default)]
+pub struct Updates {
+    pub packages: Vec<Package>,
+    pub ignored: Vec<Package>,
+    pub warning: Option<String>,
+}
+
+pub fn updates_with_warnings() -> Result<Updates, String> {
     updates_with_warnings_config(&crate::config::load())
 }
 
-pub fn updates_with_warnings_config(
-    config: &Config,
-) -> Result<(Vec<Package>, Option<String>), String> {
-    let mut packages = if available("checkupdates") {
+pub fn updates_with_warnings_config(config: &Config) -> Result<Updates, String> {
+    let (mut packages, mut ignored) = if available("checkupdates") {
         parse_updates(&checkupdates_output()?, false)
     } else {
         parse_updates(&update_output("pacman", &["-Qu"])?, false)
@@ -648,13 +665,32 @@ pub fn updates_with_warnings_config(
     let helper = resolve_helper(config.aur_helper.as_deref());
     if helper.installed {
         match update_output(&helper.name, &["-Qua"]) {
-            Ok(text) => packages.extend(parse_updates(&text, true)),
+            Ok(text) => {
+                let (aur, aur_ignored) = parse_updates(&text, true);
+                packages.extend(aur);
+                ignored.extend(aur_ignored);
+            }
             Err(error) => warning = Some(error),
         }
     }
     let local = installed()?;
     let versions: HashMap<&str, &Package> = local.iter().map(|l| (l.name.as_str(), l)).collect();
-    for p in &mut packages {
+    complete_updates(&mut packages, &versions);
+    complete_updates(&mut ignored, &versions);
+    sort_updates(&mut packages);
+    sort_updates(&mut ignored);
+    Ok(Updates {
+        packages,
+        ignored,
+        warning,
+    })
+}
+
+/// Completes each update line with what only the installed package knows: the
+/// name to show, the description, the icon and, for the official repositories,
+/// the real repository.
+fn complete_updates(packages: &mut [Package], versions: &HashMap<&str, &Package>) {
+    for p in packages.iter_mut() {
         if let Some(l) = versions.get(p.name.as_str()) {
             p.description = l.description.clone();
             p.display_name = l.display_name.clone();
@@ -666,9 +702,11 @@ pub fn updates_with_warnings_config(
             p.desktop_file = l.desktop_file.clone();
         }
     }
+}
+
+fn sort_updates(packages: &mut Vec<Package>) {
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     packages.dedup_by(|a, b| a.name == b.name);
-    Ok((packages, warning))
 }
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -702,9 +740,6 @@ fn operation_commands_with(
     helper: &Helper,
 ) -> Result<Vec<(String, Vec<String>)>, String> {
     match op {
-        Operation::SyncRepositories => {
-            Ok(vec![("sudo".into(), vec!["pacman".into(), "-Sy".into()])])
-        }
         Operation::Upgrade => {
             if helper.installed {
                 Ok(vec![(
@@ -735,18 +770,17 @@ fn operation_commands_with(
                                 p.name.clone(),
                             ],
                         )]),
-                        Source::Official(repo) if valid_name(repo) && !synthetic_repo(repo) => {
-                            Ok(vec![(
-                                "sudo".into(),
-                                vec![
-                                    "pacman".into(),
-                                    "-S".into(),
-                                    "--needed".into(),
-                                    format!("{repo}/{}", p.name),
-                                ],
-                            )])
+                        // Um `pacman -S repo/pkg` contra o índice sincronizado do
+                        // sistema é uma atualização parcial, que o Arch não
+                        // suporta. Só a atualização do sistema atualiza pacotes
+                        // dos repositórios oficiais.
+                        Source::Official(_) => Err(
+                            "Pacotes dos repositórios oficiais são atualizados com a atualização do sistema"
+                                .into(),
+                        ),
+                        Source::Local => {
+                            Err("Pacote sem repositório de atualização conhecido".into())
                         }
-                        _ => Err("Pacote sem repositório de atualização conhecido".into()),
                     }
                 }
                 Operation::Remove(_) => Ok(vec![(
@@ -774,6 +808,32 @@ fn operation_commands_with(
                 },
             }
         }
+        // Várias atualizações do AUR numa transação só: o auxiliar resolve
+        // todas as dependências de uma vez, em vez de uma janela por pacote.
+        Operation::UpdateAur(packages) => {
+            if packages.is_empty() {
+                return Err("Nenhum pacote selecionado".into());
+            }
+            let mut args = vec![
+                "-S".to_owned(),
+                "--aur".to_owned(),
+                "--needed".to_owned(),
+                "--sudoloop".to_owned(),
+            ];
+            for package in packages {
+                if !valid_name(&package.name) {
+                    return Err("Nome de pacote inválido".into());
+                }
+                if !matches!(package.source, Source::Aur) {
+                    return Err("Somente pacotes do AUR podem ser atualizados juntos".into());
+                }
+                if package.installed_version.is_none() {
+                    return Err("Somente pacotes instalados podem ser atualizados".into());
+                }
+                args.push(package.name.clone());
+            }
+            Ok(vec![(helper.name.clone(), args)])
+        }
         Operation::RemoveRecursive(p) => {
             if !valid_name(&p.name) {
                 return Err("Nome de pacote inválido".into());
@@ -800,9 +860,31 @@ fn operation_commands_with(
             CacheTarget::PacmanKeepRecent => {
                 Ok(vec![("sudo".into(), vec!["paccache".into(), "-r".into()])])
             }
-            CacheTarget::PacmanUnused => {
-                Ok(vec![("sudo".into(), vec!["pacman".into(), "-Sc".into()])])
-            }
+            CacheTarget::PacmanUnused => Ok(vec![
+                // Um download interrompido deixa um `download-XXXXXX` vazio no
+                // cache; o `pacman -Sc` imprime um erro para cada um. A hora de
+                // folga evita apagar o diretório de um download em andamento.
+                (
+                    "sudo".into(),
+                    [
+                        "find",
+                        PACMAN_CACHE,
+                        "-maxdepth",
+                        "1",
+                        "-name",
+                        "download-*",
+                        "-type",
+                        "d",
+                        "-empty",
+                        "-mmin",
+                        "+60",
+                        "-delete",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                ),
+                ("sudo".into(), vec!["pacman".into(), "-Sc".into()]),
+            ]),
             CacheTarget::Aur => Ok(vec![(helper.name.clone(), vec!["-Sc".into()])]),
         },
         Operation::Batch {
@@ -859,26 +941,36 @@ fn operation_commands_with(
 /// Uma linha legível do comando que a operação executa no terminal, com as
 /// mesmas etapas que `operation_commands` devolve.
 pub fn operation_command_line(op: &Operation, config: &Config) -> Option<String> {
-    command_line(&operation_commands(op, config).ok()?)
+    let commands = operation_commands(op, config).ok()?;
+    let lines = command_lines(&commands);
+    (!lines.is_empty()).then(|| lines.join(" && "))
 }
 
-/// Junta as etapas de um plano na ordem em que o terminal as executa.
+/// Cada etapa do plano, na ordem em que o terminal as executa.
+pub fn operation_command_lines(op: &Operation, config: &Config) -> Vec<String> {
+    operation_commands(op, config)
+        .map(|commands| command_lines(&commands))
+        .unwrap_or_default()
+}
+
+fn command_lines(commands: &[(String, Vec<String>)]) -> Vec<String> {
+    commands
+        .iter()
+        .map(|(program, args)| {
+            std::iter::once(program.as_str())
+                .chain(args.iter().map(String::as_str))
+                .collect::<Vec<&str>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// Junta as etapas de um plano na ordem em que o terminal as executa, como os
+/// testes conferem cada operação com um auxiliar fixo.
+#[cfg(test)]
 fn command_line(commands: &[(String, Vec<String>)]) -> Option<String> {
-    if commands.is_empty() {
-        return None;
-    }
-    Some(
-        commands
-            .iter()
-            .map(|(program, args)| {
-                std::iter::once(program.as_str())
-                    .chain(args.iter().map(String::as_str))
-                    .collect::<Vec<&str>>()
-                    .join(" ")
-            })
-            .collect::<Vec<String>>()
-            .join(" && "),
-    )
+    let lines = command_lines(commands);
+    (!lines.is_empty()).then(|| lines.join(" && "))
 }
 
 pub fn execute(op: &Operation) -> Result<(), String> {
@@ -1620,13 +1712,6 @@ mod tests {
             line_with(&Operation::Update(installed("spotify", Source::Aur)), "yay"),
             "yay -S --aur --needed --sudoloop spotify"
         );
-        assert_eq!(
-            line_with(
-                &Operation::Update(installed("firefox", Source::Official("extra".into()))),
-                "yay"
-            ),
-            "sudo pacman -S --needed extra/firefox"
-        );
         // Etapas da fila, na ordem em que o terminal as executa.
         assert_eq!(
             line_with(
@@ -1696,10 +1781,29 @@ mod tests {
     }
     #[test]
     fn updates_fixture() {
-        let p = parse_updates("firefox 1.0 -> 2.0\nwarning: ignored\n", true);
+        let (p, ignored) = parse_updates("firefox 1.0 -> 2.0\nwarning: ignored\n", true);
         assert_eq!(p.len(), 1);
+        assert_eq!(ignored.len(), 0);
         assert_eq!(p[0].installed_version.as_deref(), Some("1.0"));
         assert_eq!(p[0].source, Source::Aur);
+    }
+    /// O `pacman.conf` manda ignorar alguns pacotes: eles vêm marcados e ficam
+    /// fora da lista que a atualização do sistema vai cumprir.
+    #[test]
+    fn ignored_updates_stay_out_of_the_list() {
+        let text = "firefox 1.0 -> 2.0\nlinux 6.1 -> 6.2 [ignored]\nglibc 2.38 -> 2.39 [ignored]\nvim 9.0 -> 9.1\n";
+        let (p, ignored) = parse_updates(text, false);
+        assert_eq!(
+            p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["firefox", "vim"]
+        );
+        assert_eq!(
+            ignored.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["linux", "glibc"]
+        );
+        assert_eq!(ignored[0].installed_version.as_deref(), Some("6.1"));
+        assert_eq!(ignored[0].version, "6.2");
+        assert_eq!(ignored[0].source, Source::Official("official".into()));
     }
     #[test]
     fn safe_names_and_encoding() {
@@ -1731,10 +1835,6 @@ mod tests {
     }
     #[test]
     fn transaction_recipes_preserve_prompts() {
-        assert_eq!(
-            single(&Operation::SyncRepositories),
-            ("sudo".into(), vec!["pacman".into(), "-Sy".into()])
-        );
         let mut p = package("firefox", Source::Official("extra".into()));
         assert_eq!(
             single(&Operation::Install(p.clone())),
@@ -1767,22 +1867,33 @@ mod tests {
         assert!(operation_commands_with(&Operation::Install(p), &helper("yay")).is_err());
     }
 
+    /// Um único pacote oficial nunca é atualizado sozinho: `pacman -S repo/pkg`
+    /// é uma atualização parcial, que o Arch não suporta. O AUR continua com a
+    /// sua atualização por pacote.
     #[test]
-    fn selected_updates_preserve_prompts_and_repository_databases() {
-        let mut package = parse_updates("firefox 1 -> 2", false).remove(0);
-        package.source = Source::Official("extra".into());
-        assert_eq!(
-            single(&Operation::Update(package.clone())),
-            (
-                "sudo".into(),
-                vec![
-                    "pacman".into(),
-                    "-S".into(),
-                    "--needed".into(),
-                    "extra/firefox".into()
-                ]
-            )
-        );
+    fn single_updates_only_exist_for_the_aur() {
+        let (mut package, _) = parse_updates("firefox 1 -> 2", false);
+        let package = package.remove(0);
+        for source in [
+            Source::Local,
+            Source::Official("extra".into()),
+            Source::Official("installed".into()),
+            Source::Official("official".into()),
+            Source::Official("extra;id".into()),
+            Source::Official("--help".into()),
+        ] {
+            let mut package = package.clone();
+            package.source = source.clone();
+            let error = operation_commands_with(&Operation::Update(package), &helper("yay"))
+                .expect_err("the official repositories have no single package update");
+            if matches!(source, Source::Official(_)) {
+                assert_eq!(
+                    error,
+                    "Pacotes dos repositórios oficiais são atualizados com a atualização do sistema"
+                );
+            }
+        }
+        let mut package = package;
         package.source = Source::Aur;
         assert_eq!(
             single(&Operation::Update(package.clone())),
@@ -1797,23 +1908,82 @@ mod tests {
                 ]
             )
         );
-        for source in [
-            Source::Local,
-            Source::Official("installed".into()),
-            Source::Official("official".into()),
-            Source::Official("extra;id".into()),
-            Source::Official("--help".into()),
-        ] {
-            package.source = source;
-            assert!(rejects(&Operation::Update(package.clone())));
-        }
-        package.source = Source::Official("extra".into());
         package.installed_version = None;
         assert!(rejects(&Operation::Update(package.clone())));
         package.installed_version = Some("1".into());
         for name in ["--noconfirm", "a/b", "a;id", "$(id)"] {
             package.name = name.into();
             assert!(rejects(&Operation::Update(package.clone())));
+        }
+    }
+
+    /// As atualizações escolhidas no AUR vão numa única transação do auxiliar.
+    #[test]
+    fn aur_updates_run_together_in_one_command() {
+        let names = ["spotify", "visual-studio-code-bin", "brave-bin"];
+        let packages: Vec<Package> = names
+            .iter()
+            .map(|name| installed(name, Source::Aur))
+            .collect();
+        assert_eq!(
+            single(&Operation::UpdateAur(packages.clone())),
+            (
+                "yay".into(),
+                vec![
+                    "-S".into(),
+                    "--aur".into(),
+                    "--needed".into(),
+                    "--sudoloop".into(),
+                    "spotify".into(),
+                    "visual-studio-code-bin".into(),
+                    "brave-bin".into(),
+                ]
+            )
+        );
+        assert_eq!(
+            line_with(&Operation::UpdateAur(packages.clone()), "paru"),
+            "paru -S --aur --needed --sudoloop spotify visual-studio-code-bin brave-bin"
+        );
+        assert_eq!(
+            operation_commands_with(&Operation::UpdateAur(packages), &helper("yay"))
+                .expect("one command for every package")
+                .len(),
+            1
+        );
+        assert_eq!(
+            operation_commands_with(&Operation::UpdateAur(Vec::new()), &helper("yay"))
+                .expect_err("an empty selection has nothing to update"),
+            "Nenhum pacote selecionado"
+        );
+        let official = installed("firefox", Source::Official("extra".into()));
+        let aur = installed("spotify", Source::Aur);
+        assert_eq!(
+            operation_commands_with(
+                &Operation::UpdateAur(vec![aur.clone(), official.clone()]),
+                &helper("yay")
+            )
+            .expect_err("official packages update with the system"),
+            "Somente pacotes do AUR podem ser atualizados juntos"
+        );
+        assert_eq!(
+            operation_commands_with(
+                &Operation::UpdateAur(vec![aur, package("brave-bin", Source::Aur)]),
+                &helper("yay")
+            )
+            .expect_err("only installed packages have an update"),
+            "Somente pacotes instalados podem ser atualizados"
+        );
+        let mut invalid = installed("spotify", Source::Aur);
+        for name in ["--noconfirm", "a/b", "a;id", "$(id)"] {
+            invalid.name = name.into();
+            assert_eq!(
+                operation_commands_with(
+                    &Operation::UpdateAur(vec![invalid.clone()]),
+                    &helper("yay")
+                )
+                .expect_err("package names are validated"),
+                "Nome de pacote inválido"
+            );
         }
     }
 
@@ -1853,9 +2023,39 @@ mod tests {
             single(&Operation::CleanCache(CacheTarget::PacmanKeepRecent)),
             ("sudo".into(), vec!["paccache".into(), "-r".into()])
         );
+        // Antes do `pacman -Sc`, os diretórios de download interrompido, que ele
+        // não consegue abrir e denuncia como erro.
         assert_eq!(
-            single(&Operation::CleanCache(CacheTarget::PacmanUnused)),
-            ("sudo".into(), vec!["pacman".into(), "-Sc".into()])
+            planned(&Operation::CleanCache(CacheTarget::PacmanUnused)),
+            vec![
+                (
+                    "sudo".to_owned(),
+                    [
+                        "find",
+                        "/var/cache/pacman/pkg",
+                        "-maxdepth",
+                        "1",
+                        "-name",
+                        "download-*",
+                        "-type",
+                        "d",
+                        "-empty",
+                        "-mmin",
+                        "+60",
+                        "-delete",
+                    ]
+                    .map(String::from)
+                    .to_vec()
+                ),
+                (
+                    "sudo".to_owned(),
+                    vec!["pacman".to_owned(), "-Sc".to_owned()]
+                ),
+            ]
+        );
+        assert_eq!(
+            line_with(&Operation::CleanCache(CacheTarget::PacmanUnused), "yay"),
+            "sudo find /var/cache/pacman/pkg -maxdepth 1 -name download-* -type d -empty -mmin +60 -delete && sudo pacman -Sc"
         );
         assert_eq!(
             planned_with(&Operation::CleanCache(CacheTarget::Aur), "paru"),

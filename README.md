@@ -117,13 +117,15 @@ pacmanager --demo --theme dark
 pacmanager --demo --lang en
 pacmanager --demo --demo-app firefox
 pacmanager --demo --demo-tab updates
+pacmanager --demo --demo-tab updates --demo-select
 pacmanager --demo --demo-tab news --demo-expand news1
 pacmanager --demo --demo-tab maintenance --demo-expand orphans,history
 pacmanager --demo --demo-search editor
 pacmanager --demo --demo-app gimp --demo-confirm
+pacmanager --demo --demo-tab updates --demo-toast running
 ```
 
-`--demo-confirm` abre a confirmação da ação principal do aplicativo aberto ou, sem aplicativo, a da atualização completa. `--demo-expand` abre seções na prévia, separadas por vírgula: `orphans`, `cache`, `pacnew` e `history` na Manutenção e `news1`, `news2`... na ordem das notícias.
+`--demo-confirm` abre a confirmação da ação principal do aplicativo aberto ou, sem aplicativo, a da atualização completa. `--demo-expand` abre seções na prévia, separadas por vírgula: `orphans`, `cache`, `pacnew` e `history` na Manutenção e `news1`, `news2`... na ordem das notícias. `--demo-select` marca as duas primeiras atualizações do AUR, para conferir a seleção da aba Atualizações. `--demo-toast ESTADO` mostra o aviso de status flutuante em `running`, `done` ou `failed`, sem executar nada.
 
 Ao executar pelo Cargo, passe os argumentos depois de `--`:
 
@@ -139,7 +141,7 @@ As consultas rodam em segundo plano. Instalações, remoções e atualizações 
 
 A lista de atualizações usa `checkupdates` quando ele está instalado, sem sudo e sem tocar nas bases locais; sem `pacman-contrib`, ela lê as bases locais com `pacman -Qu`. As notícias do Arch ficam na aba Notícias. Enquanto houver notícias publicadas depois da última atualização registrada no `/var/log/pacman.log` que você ainda não leu, a aba Atualizações e a confirmação de Atualizar tudo mostram um aviso.
 
-Prefira **Atualizar sistema completo** para manter o sistema sincronizado. As atualizações individuais usam as bases locais, sem sincronizá-las. Consulte o [guia de uso](docs/usage.md) para os comandos executados, as limitações e os detalhes do catálogo e cache.
+As atualizações individuais existem só para o AUR, porque atualizar um pacote oficial sozinho seria uma atualização parcial, que o Arch não suporta. Pacotes dos repositórios oficiais se atualizam com **Atualizar sistema completo**, e o que o `pacman.conf` manda ignorar aparece num grupo separado. Consulte o [guia de uso](docs/usage.md) para os comandos executados, as limitações e os detalhes do catálogo e cache.
 
 ## Desenvolvimento
 

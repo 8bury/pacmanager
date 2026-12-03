@@ -74,6 +74,44 @@ const STAT_MIN_COLUMN_WIDTH: f32 = 112.0;
 /// Deslocamento da primeira linha de um texto com entrelinha maior que a fonte:
 /// o egui alinha os glifos no topo da caixa de linha, o protótipo no meio dela.
 const BODY_FIRST_LINE_OFFSET: f32 = 2.0;
+/// Quanto tempo o aviso de status fica na tela antes de sumir sozinho.
+const TOAST_LIFETIME: f64 = 4.0;
+/// Duração do surgimento do aviso: aparecer some por fade e sobe 8 px.
+const TOAST_APPEAR: f32 = 0.18;
+/// Distância do aviso até a borda inferior da janela.
+const TOAST_MARGIN: f32 = 24.0;
+/// Acima disso o texto do aviso é cortado com reticências.
+const TOAST_MAX_WIDTH: f32 = 420.0;
+
+/// Estado do aviso flutuante do rodapé.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    /// Uma operação está no terminal e o aviso fica até ela terminar.
+    Running,
+    /// A operação terminou bem e o aviso some sozinho.
+    Done,
+    /// A operação falhou: o aviso espera o usuário fechar, porque o detalhe
+    /// do erro aparece na própria página.
+    Failed,
+    /// Aviso sem operação, como o da prévia; some sozinho.
+    Info,
+}
+
+impl ToastKind {
+    /// Avisos que somem sozinhos depois de [`TOAST_LIFETIME`].
+    fn auto_dismiss(self) -> bool {
+        matches!(self, Self::Done | Self::Info)
+    }
+}
+
+/// Aviso curto sobre a coluna de conteúdo, no lugar do antigo rodapé.
+struct Toast {
+    kind: ToastKind,
+    text: String,
+    /// Tempo do egui do primeiro quadro em que o aviso apareceu; mede a
+    /// animação de entrada e o fechamento automático.
+    shown_at: Option<f64>,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
@@ -88,7 +126,7 @@ enum Message {
     Capabilities(Capabilities),
     Catalog(Result<catalog::Catalog, String>),
     Installed(Result<Vec<Package>, String>),
-    Updates(Result<(Vec<Package>, Option<String>), String>),
+    Updates(Result<backend::Updates, String>),
     Search(u64, Result<(Vec<Package>, Option<String>), String>),
     Operation(Result<(), String>),
     News(Result<news::NewsFeed, String>),
@@ -117,6 +155,11 @@ pub struct Store {
     installed: Vec<Package>,
     installed_versions: HashMap<String, String>,
     updates: Vec<Package>,
+    /// Atualizações que o `pacman.conf` manda ignorar: a atualização do sistema
+    /// não as cumpre, então ficam fora da lista e da contagem.
+    ignored_updates: Vec<Package>,
+    /// Nomes das atualizações do AUR escolhidas para atualizar de uma vez.
+    aur_selection: HashSet<String>,
     update_by_name: HashMap<String, Package>,
     demo_packages: Vec<Package>,
     catalog: catalog::Catalog,
@@ -134,7 +177,8 @@ pub struct Store {
     installed_loading: bool,
     updates_loading: bool,
     running: bool,
-    status: String,
+    /// Aviso flutuante de status; `None` quando não há nada a avisar.
+    status: Option<Toast>,
     error: Option<String>,
     selected: Option<Package>,
     confirm: Option<Operation>,
@@ -145,6 +189,9 @@ pub struct Store {
     /// Abre o popover de ajustes no próximo frame (Ctrl+, ou --demo-settings).
     settings_open: bool,
     pending_batch: bool,
+    /// A operação em execução é a atualização em lote do AUR, cuja seleção
+    /// some quando ela termina bem.
+    pending_aur_updates: bool,
     news: news::NewsFeed,
     news_loading: bool,
     news_error: Option<String>,
@@ -219,6 +266,15 @@ impl Store {
                 .into_iter()
                 .filter(|p| p.source != Source::Aur)
                 .collect();
+            // Um pacote do AUR também instalado, para a prévia mostrar a
+            // atualização por pacote ao lado das dos repositórios oficiais.
+            if let Some(aur) = app
+                .demo_packages
+                .iter_mut()
+                .find(|p| p.source == Source::Aur && p.is_app)
+            {
+                aur.installed_version = Some("0.9".into());
+            }
             app.installed = app
                 .demo_packages
                 .clone()
@@ -232,6 +288,15 @@ impl Store {
                 .collect();
             app.updates = app.installed.iter().filter(|p| p.is_app).cloned().collect();
             app.reindex_updates();
+            // Um pacote que o `pacman.conf` ignora, para a prévia mostrar o grupo
+            // separado do rodapé.
+            app.ignored_updates = app
+                .installed
+                .iter()
+                .find(|p| !p.is_app)
+                .cloned()
+                .into_iter()
+                .collect();
             app.news = news::demo();
             app.maintenance = Some(maintenance::demo());
         } else {
@@ -260,6 +325,8 @@ impl Store {
             installed: vec![],
             installed_versions: HashMap::new(),
             updates: vec![],
+            ignored_updates: vec![],
+            aur_selection: HashSet::new(),
             update_by_name: HashMap::new(),
             demo_packages: if demo { fixtures() } else { vec![] },
             catalog: catalog::Catalog::default(),
@@ -277,7 +344,7 @@ impl Store {
             installed_loading: false,
             updates_loading: false,
             running: false,
-            status: String::new(),
+            status: None,
             error: None,
             selected: None,
             confirm: None,
@@ -287,6 +354,7 @@ impl Store {
             queue_review: false,
             settings_open: false,
             pending_batch: false,
+            pending_aur_updates: false,
             news: news::NewsFeed::default(),
             news_loading: false,
             news_error: None,
@@ -317,6 +385,19 @@ impl Store {
     /// Interface text for the language in use.
     fn s(&self) -> &'static i18n::Strings {
         self.lang.strings()
+    }
+    /// Troca o aviso de status; o relógio da animação começa no próximo quadro.
+    fn toast(&mut self, kind: ToastKind, text: &str) {
+        self.status = Some(Toast {
+            kind,
+            text: text.into(),
+            shown_at: None,
+        });
+    }
+    /// Texto do aviso de status, para os testes.
+    #[cfg(test)]
+    fn toast_text(&self) -> Option<&str> {
+        self.status.as_ref().map(|toast| toast.text.as_str())
     }
     /// Applies a language, optionally persisting it, and reloads the catalog
     /// when it is not running against demo fixtures.
@@ -428,14 +509,29 @@ impl Store {
     pub fn open_demo_settings(&mut self) {
         self.settings_open = true;
     }
+    /// Abre um aviso de status na prévia (`--demo-toast`), para conferir o
+    /// cartão flutuante em execução, concluído e falha.
+    pub fn open_demo_toast(&mut self, kind: &str) {
+        if !self.demo {
+            return;
+        }
+        let s = self.s();
+        match kind {
+            "running" => self.toast(ToastKind::Running, s.status_terminal),
+            "done" => self.toast(ToastKind::Done, s.status_done),
+            "failed" => self.toast(ToastKind::Failed, s.status_failed),
+            _ => {}
+        }
+    }
 
     pub fn open_demo_confirmation(&mut self) {
         if !self.demo {
             return;
         }
         let operation = match self.selected.clone() {
-            Some(package) => match self.available_update(&package).cloned() {
-                Some(update) => Operation::Update(update),
+            Some(package) => match self.single_update(&package) {
+                Some(update) => update,
+                None if self.available_update(&package).is_some() => Operation::Upgrade,
                 None if package.installed_version.is_some() => Operation::Remove(package),
                 None => Operation::Install(package),
             },
@@ -536,6 +632,32 @@ impl Store {
             .iter()
             .map(|p| (update_key(p), p.clone()))
             .collect();
+        // A seleção guarda nomes: o que deixou de ser atualização do AUR sai
+        // dela, para o botão nunca contar um pacote que não está mais na lista.
+        let aur: HashSet<&str> = self
+            .updates
+            .iter()
+            .filter(|p| matches!(p.source, Source::Aur))
+            .map(|p| p.name.as_str())
+            .collect();
+        self.aur_selection
+            .retain(|name| aur.contains(name.as_str()));
+    }
+    /// Marca ou desmarca uma atualização do AUR.
+    fn toggle_aur_selection(&mut self, name: &str) {
+        if !self.aur_selection.remove(name) {
+            self.aur_selection.insert(name.to_owned());
+        }
+    }
+    /// Marca ou desmarca as atualizações do AUR da lista visível.
+    fn select_aur_updates(&mut self, names: impl IntoIterator<Item = String>, selected: bool) {
+        for name in names {
+            if selected {
+                self.aur_selection.insert(name);
+            } else {
+                self.aur_selection.remove(&name);
+            }
+        }
     }
     fn available_update(&self, package: &Package) -> Option<&Package> {
         self.update_by_name.get(&update_key(package)).or_else(|| {
@@ -545,6 +667,12 @@ impl Store {
                 None
             }
         })
+    }
+    /// Atualização de um único pacote, que só existe no AUR: pacotes dos
+    /// repositórios oficiais são atualizados junto com o sistema.
+    fn single_update(&self, package: &Package) -> Option<Operation> {
+        let update = self.available_update(package)?;
+        matches!(update.source, Source::Aur).then(|| Operation::Update(update.clone()))
     }
     /// Abre na prévia as seções pedidas por `--demo-expand`, para capturas de
     /// tela: ids da manutenção (`orphans`, `cache`, `pacnew`, `history`),
@@ -583,6 +711,20 @@ impl Store {
                 _ => Tab::Explore,
             };
         }
+    }
+    /// Marca as duas primeiras atualizações do AUR na prévia, para a captura de
+    /// tela mostrar a seleção em uso (`--demo-select`).
+    pub fn open_demo_select(&mut self) {
+        if !self.demo {
+            return;
+        }
+        self.aur_selection = self
+            .updates
+            .iter()
+            .filter(|package| matches!(package.source, Source::Aur))
+            .take(2)
+            .map(|package| package.name.clone())
+            .collect();
     }
     /// Título da página de onde o pacote foi aberto, para o botão de voltar.
     fn origin_title(&self) -> &'static str {
@@ -812,19 +954,23 @@ impl Store {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         actions.spacing_mut().item_spacing.x = 8.0;
-        let primary = if let Some(available) = update {
-            Some(Operation::Update(available.clone()))
-        } else if installed {
-            None
-        } else {
-            Some(Operation::Install(package.clone()))
+        // Sem atualização por pacote nos repositórios oficiais: a ação principal
+        // passa a ser a atualização do sistema, que é como o Arch atualiza.
+        let primary = match update {
+            Some(available) => match self.single_update(package) {
+                Some(update) => Some(update),
+                None if matches!(available.source, Source::Official(_)) => Some(Operation::Upgrade),
+                None => None,
+            },
+            None if installed => None,
+            None => Some(Operation::Install(package.clone())),
         };
         match &primary {
             Some(operation) => {
-                let label = if matches!(operation, Operation::Update(_)) {
-                    s.update
-                } else {
-                    s.install
+                let label = match operation {
+                    Operation::Update(_) => s.update,
+                    Operation::Upgrade => s.upgrade_system,
+                    _ => s.install,
                 };
                 let enabled = self.allowed(operation) && !self.updates_loading;
                 if design::Button::new(label)
@@ -1323,7 +1469,7 @@ impl Store {
     }
     fn launch(&mut self, desktop_file: &str) {
         if self.demo {
-            self.status = self.s().status_demo_noop.into();
+            self.toast(ToastKind::Info, self.s().status_demo_noop);
             return;
         }
         if let Err(error) = backend::launch_app(desktop_file) {
@@ -1332,7 +1478,7 @@ impl Store {
     }
     fn open_link(&mut self, url: &str) {
         if self.demo {
-            self.status = self.s().status_demo_noop.into();
+            self.toast(ToastKind::Info, self.s().status_demo_noop);
             return;
         }
         if let Err(error) = backend::open_url(url) {
@@ -1411,9 +1557,7 @@ impl Store {
         let installed = self.installed_versions.contains_key(&package.name)
             || package.installed_version.is_some();
         let op = self
-            .available_update(package)
-            .cloned()
-            .map(Operation::Update)
+            .single_update(package)
             .or_else(|| (!installed).then(|| Operation::Install(package.clone())));
         let label = match &op {
             Some(Operation::Update(_)) => s.update,
@@ -1702,9 +1846,7 @@ impl Store {
         let op = repositories
             .is_none()
             .then(|| {
-                self.available_update(package)
-                    .cloned()
-                    .map(Operation::Update)
+                self.single_update(package)
                     .or_else(|| (!installed).then(|| Operation::Install(package.clone())))
             })
             .flatten();
@@ -1926,9 +2068,7 @@ impl Store {
         let op = repositories
             .is_none()
             .then(|| {
-                self.available_update(package)
-                    .cloned()
-                    .map(Operation::Update)
+                self.single_update(package)
                     .or_else(|| (!installed).then(|| Operation::Install(package.clone())))
             })
             .flatten();
@@ -2172,7 +2312,7 @@ impl Store {
     }
     fn refresh_updates(&mut self) {
         if self.demo {
-            self.status = self.s().status_demo_noop.into();
+            self.toast(ToastKind::Info, self.s().status_demo_noop);
             return;
         }
         self.load_updates();
@@ -2191,7 +2331,7 @@ impl Store {
     /// Busca as notícias ignorando o cache, para o botão de recarregar.
     fn refresh_news(&mut self) {
         if self.demo {
-            self.status = self.s().status_demo_noop.into();
+            self.toast(ToastKind::Info, self.s().status_demo_noop);
             return;
         }
         self.news_loading = true;
@@ -2365,11 +2505,12 @@ impl Store {
                 Message::Updates(result) => {
                     self.updates_loading = false;
                     match result {
-                        Ok((p, warning)) => {
-                            self.updates = p;
+                        Ok(updates) => {
+                            self.updates = updates.packages;
+                            self.ignored_updates = updates.ignored;
                             self.reindex_updates();
-                            if warning.is_some() {
-                                self.error = warning;
+                            if updates.warning.is_some() {
+                                self.error = updates.warning;
                             }
                         }
                         Err(e) => self.error = Some(e),
@@ -2472,10 +2613,16 @@ impl Store {
                             self.queue_remove.clear();
                         }
                     }
+                    if self.pending_aur_updates {
+                        self.pending_aur_updates = false;
+                        if result.is_ok() {
+                            self.aur_selection.clear();
+                        }
+                    }
                     match result {
                         Ok(()) => {
                             let s = self.s();
-                            self.status = s.status_done.into();
+                            self.toast(ToastKind::Done, s.status_done);
                             self.maintenance = None;
                             self.refresh();
                             if self.tab == Tab::Explore {
@@ -2484,7 +2631,7 @@ impl Store {
                         }
                         Err(e) => {
                             let s = self.s();
-                            self.status = s.status_failed.into();
+                            self.toast(ToastKind::Failed, s.status_failed);
                             self.error = Some(e);
                         }
                     }
@@ -2506,13 +2653,20 @@ impl Store {
             !matches!(package.source, Source::Aur) || capabilities.has_aur_helper()
         };
         match operation {
-            Operation::Install(package) | Operation::Update(package) => {
-                package.source != Source::Local && helper(package)
+            Operation::Install(package) => package.source != Source::Local && helper(package),
+            // Um único pacote oficial não tem atualização própria: `pacman -S`
+            // seria uma atualização parcial.
+            Operation::Update(package) => matches!(package.source, Source::Aur) && helper(package),
+            // A atualização em lote é só do AUR: as oficiais entram na
+            // atualização do sistema.
+            Operation::UpdateAur(packages) => {
+                !packages.is_empty()
+                    && capabilities.has_aur_helper()
+                    && packages.iter().all(|package| {
+                        matches!(package.source, Source::Aur) && package.installed_version.is_some()
+                    })
             }
-            Operation::Remove(_)
-            | Operation::RemoveRecursive(_)
-            | Operation::Upgrade
-            | Operation::SyncRepositories => true,
+            Operation::Remove(_) | Operation::RemoveRecursive(_) | Operation::Upgrade => true,
             Operation::RemoveOrphans(names) => !names.is_empty(),
             Operation::CleanCache(CacheTarget::PacmanKeepRecent) => capabilities.paccache,
             Operation::CleanCache(CacheTarget::PacmanUnused) => true,
@@ -2533,7 +2687,7 @@ impl Store {
         }
         let s = self.s();
         if self.demo {
-            self.status = s.status_demo_noop.into();
+            self.toast(ToastKind::Info, s.status_demo_noop);
             if matches!(operation, Operation::Batch { .. }) {
                 self.queue_install.clear();
                 self.queue_remove.clear();
@@ -2542,8 +2696,9 @@ impl Store {
         }
         self.running = true;
         self.error = None;
-        self.status = s.status_terminal.into();
+        self.toast(ToastKind::Running, s.status_terminal);
         self.pending_batch = matches!(operation, Operation::Batch { .. });
+        self.pending_aur_updates = matches!(operation, Operation::UpdateAur(_));
         let config = self.config.clone();
         self.worker(move || Message::Operation(backend::execute_with_config(&operation, &config)));
     }
@@ -3419,7 +3574,15 @@ impl Store {
                         }
                     });
                 }
-                reclaim_card(ui, [cache.pacman_bytes, cache.aur_bytes, orphans_size], s);
+                reclaim_card(
+                    ui,
+                    [
+                        cache.pacman_reclaim_bytes,
+                        cache.aur_reclaim_bytes,
+                        orphans_size,
+                    ],
+                    s,
+                );
                 // A folga entre o resumo e a primeira seção é de 20 px.
                 ui.add_space(8.0);
                 let orphans_open = self.maintenance_open.contains("orphans");
@@ -3467,7 +3630,7 @@ impl Store {
                             if cache_bytes > 0 {
                                 design::Status::Text(&cache_summary)
                             } else {
-                                design::Status::Success(s.maint_cache_empty)
+                                design::Status::Success(s.maint_reclaim_clean)
                             },
                             true,
                         );
@@ -3688,7 +3851,9 @@ impl Store {
         {
             section_row(ui, MAINTENANCE_ROW_HEIGHT, index > 0, |row| {
                 let size = maintenance::format_bytes(bytes);
-                let files = lang.plural(files, s.file_one, s.file_many);
+                let usage = s
+                    .maint_cache_usage
+                    .replace("{files}", &lang.plural(files, s.file_one, s.file_many));
                 let size_width = row
                     .painter()
                     .layout_no_wrap(
@@ -3707,7 +3872,7 @@ impl Store {
                             colors.text,
                         ),
                         (
-                            files.clone(),
+                            usage.clone(),
                             design::font(design::TextRole::Caption),
                             colors.secondary,
                         ),
@@ -3723,7 +3888,7 @@ impl Store {
                             .selectable(false),
                     );
                     cell.add(
-                        egui::Label::new(RichText::new(&files).size(11.0).color(colors.secondary))
+                        egui::Label::new(RichText::new(&usage).size(11.0).color(colors.secondary))
                             .truncate()
                             .selectable(false),
                     );
@@ -3747,9 +3912,17 @@ impl Store {
         let keep_recent = Operation::CleanCache(CacheTarget::PacmanKeepRecent);
         let unused = Operation::CleanCache(CacheTarget::PacmanUnused);
         let aur = Operation::CleanCache(CacheTarget::Aur);
-        let old_enabled = cache.pacman_bytes > 0 && self.allowed(&keep_recent);
-        let unused_enabled = cache.pacman_bytes > 0 && self.allowed(&unused);
-        let aur_enabled = cache.aur_bytes > 0 && self.allowed(&aur);
+        let old_enabled = cache.old_bytes > 0 && self.allowed(&keep_recent);
+        let unused_enabled = cache.unused_bytes > 0 && self.allowed(&unused);
+        let aur_enabled = cache.aur_reclaim_bytes > 0 && self.allowed(&aur);
+        // O que cada limpeza libera, ou o aviso de que não há nada para ela.
+        let freed = |bytes: u64| {
+            if bytes == 0 {
+                s.maint_reclaim_clean.to_owned()
+            } else {
+                maintenance::format_bytes(bytes)
+            }
+        };
         let old_description = if paccache {
             s.maint_cache_old_desc
         } else {
@@ -3764,6 +3937,7 @@ impl Store {
             ui,
             s.maint_cache_clean_old,
             old_description,
+            &freed(cache.old_bytes),
             old_enabled,
             s.maint_clean,
         ) {
@@ -3773,6 +3947,7 @@ impl Store {
             ui,
             s.maint_cache_clean_unused,
             s.maint_cache_unused_desc,
+            &freed(cache.unused_bytes),
             unused_enabled,
             s.maint_clean,
         ) {
@@ -3782,6 +3957,7 @@ impl Store {
             ui,
             s.maint_cache_clean_aur,
             aur_description,
+            &freed(cache.aur_reclaim_bytes),
             aur_enabled,
             s.maint_clean,
         ) {
@@ -3985,7 +4161,7 @@ impl Store {
         let colors = design::palette(ctx);
         let dark = ctx.theme() == egui::Theme::Dark;
         let text = confirmation(&operation, s);
-        let command = backend::operation_command_line(&operation, &self.config);
+        let commands = backend::operation_command_lines(&operation, &self.config);
         let destructive = has_removal(&operation);
         let upgrading = matches!(operation, Operation::Upgrade);
         let allowed = self.allowed(&operation);
@@ -4031,9 +4207,22 @@ impl Store {
                         }
                     });
                 });
-                if let Some(command) = &command {
+                // Um plano de várias etapas mostra cada comando na sua linha, na
+                // ordem em que o terminal os executa.
+                if !commands.is_empty() {
                     ui.add_space(16.0);
-                    design::command_row(ui, "confirm_command", command, s.copy, s.copied);
+                    for (index, command) in commands.iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(6.0);
+                        }
+                        design::command_row(
+                            ui,
+                            ("confirm_command", index),
+                            command,
+                            s.copy,
+                            s.copied,
+                        );
+                    }
                 }
                 if upgrading && let Some(newest) = self.unread_news().first().cloned() {
                     ui.add_space(12.0);
@@ -4267,6 +4456,34 @@ fn sheet_area(id: &str) -> egui::Area {
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 120.0))
 }
 
+/// Glifo de 14 px que abre o aviso de status, na cor do estado.
+fn toast_glyph(ui: &mut egui::Ui, kind: ToastKind, colors: design::Palette) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+    match kind {
+        ToastKind::Done => {
+            design::symbol(ui.painter(), rect, design::NavIcon::Check, colors.success)
+        }
+        ToastKind::Failed => {
+            design::symbol(ui.painter(), rect, design::NavIcon::Warning, colors.error)
+        }
+        // Aviso neutro: um "i" fino em círculo, no tom terciário.
+        _ => {
+            let center = rect.center();
+            let stroke = egui::Stroke::new(1.4, colors.tertiary);
+            ui.painter().circle_stroke(center, 6.0, stroke);
+            ui.painter().line_segment(
+                [
+                    center + egui::vec2(0.0, -2.0),
+                    center + egui::vec2(0.0, 2.4),
+                ],
+                stroke,
+            );
+            ui.painter()
+                .circle_filled(center + egui::vec2(0.0, -4.0), 0.7, colors.tertiary);
+        }
+    }
+}
+
 /// Bloco de 44 px do topo de uma confirmação: o ícone do aplicativo ou o
 /// bloco do glifo da operação.
 fn modal_tile(ui: &mut egui::Ui, operation: &Operation) {
@@ -4277,12 +4494,20 @@ fn modal_tile(ui: &mut egui::Ui, operation: &Operation) {
         | Operation::RemoveRecursive(package) => {
             design::app_icon_static(ui, package, 44.0);
         }
-        Operation::Upgrade | Operation::SyncRepositories => {
+        Operation::Upgrade => {
             design::icon_tile(ui, design::NavIcon::Updates, design::Tint::Blue, 44.0);
         }
         Operation::Batch { .. } => {
             design::icon_tile(ui, design::NavIcon::Queue, design::Tint::Blue, 44.0);
         }
+        Operation::UpdateAur(packages) => match packages.first() {
+            Some(package) => {
+                design::app_icon_static(ui, package, 44.0);
+            }
+            None => {
+                design::icon_tile(ui, design::NavIcon::Updates, design::Tint::Blue, 44.0);
+            }
+        },
         Operation::RemoveOrphans(_) => {
             design::icon_tile(ui, design::NavIcon::Trash, design::Tint::Red, 44.0);
         }
@@ -4323,7 +4548,6 @@ impl eframe::App for Store {
         {
             ctx.request_repaint_after(Duration::from_millis(300));
         }
-        let s = self.s();
         let search_id = egui::Id::new("sidebar_search");
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             ctx.memory_mut(|m| m.request_focus(search_id));
@@ -4374,55 +4598,10 @@ impl eframe::App for Store {
         {
             self.close_package();
         }
-        if !self.status.is_empty() || self.running {
-            egui::Panel::bottom("status")
-                .resizable(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(design::palette(ctx).sidebar)
-                        .inner_margin(egui::Margin::symmetric(20, 9)),
-                )
-                .show(root, |ui| {
-                    ui.horizontal(|ui| {
-                        if self.running {
-                            ui.add(egui::Spinner::new().size(14.0));
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&self.status)
-                                    .size(12.0)
-                                    .color(design::palette(ui.ctx()).secondary),
-                            )
-                            .truncate(),
-                        );
-                        if !self.running {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(s.dismiss)
-                                                    .size(12.0)
-                                                    .color(design::palette(ui.ctx()).blue),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        self.status.clear();
-                                    }
-                                },
-                            );
-                        }
-                    });
-                });
-        }
+        let full = root.max_rect();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(design::palette(ctx).background))
             .show(root, |ui| {
-                let full = ui.max_rect();
                 self.sidebar(ui, full);
                 let content = egui::Rect::from_min_max(
                     egui::pos2(full.left() + 264.0, full.top() + 28.0),
@@ -4436,6 +4615,9 @@ impl eframe::App for Store {
                 );
                 self.content(&mut child);
             });
+        // O aviso de status flutua sobre o rodapé da coluna de conteúdo, sem
+        // ocupar espaço no layout; fica abaixo das folhas modais.
+        self.status_toast(ctx, full);
         self.confirmation_modal(ctx);
         if self.queue_review {
             self.queue_modal(ctx);
@@ -4444,6 +4626,108 @@ impl eframe::App for Store {
 }
 
 impl Store {
+    /// Aviso de status: um cartão fino, centralizado sobre a coluna de
+    /// conteúdo e 24 px acima da borda inferior da janela. Fica numa área de
+    /// sobreposição, então não ocupa espaço nem empurra o conteúdo.
+    fn status_toast(&mut self, ctx: &egui::Context, full: egui::Rect) {
+        let now = ctx.input(|input| input.time);
+        // O relógio da animação e do fechamento automático começa no primeiro
+        // quadro em que o aviso aparece.
+        let Some((kind, shown_at)) = self
+            .status
+            .as_mut()
+            .map(|toast| (toast.kind, *toast.shown_at.get_or_insert(now)))
+        else {
+            return;
+        };
+        if kind.auto_dismiss() {
+            let left = shown_at + TOAST_LIFETIME - now;
+            if left <= 0.0 {
+                self.status = None;
+                return;
+            }
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        }
+        let Some(text) = self.status.as_ref().map(|toast| toast.text.as_str()) else {
+            return;
+        };
+        let colors = design::palette(ctx);
+        let s = self.s();
+        let appear = ctx.animate_bool_with_time(
+            egui::Id::new(("status_toast", shown_at.to_bits())),
+            true,
+            TOAST_APPEAR,
+        );
+        // Centro da coluna de conteúdo: 264 px do topo da janela à esquerda e
+        // 32 px de recuo à direita, como no painel central.
+        let pivot = egui::pos2(
+            (full.left() + 264.0 + full.right() - 32.0) * 0.5,
+            full.bottom() - TOAST_MARGIN + (1.0 - appear) * 8.0,
+        );
+        let mut closed = false;
+        egui::Area::new(egui::Id::new("status_toast"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(pivot)
+            .show(ctx, |ui| {
+                ui.set_max_width(TOAST_MAX_WIDTH);
+                ui.multiply_opacity(appear);
+                egui::Frame::new()
+                    .fill(colors.sheet)
+                    .stroke(egui::Stroke::new(1.0, colors.separator))
+                    .corner_radius(12)
+                    // O botão de fechar tem 24 px com o glifo de 12 no meio; o
+                    // recuo direito menor deixa o glifo a 14 px da borda, como o
+                    // ícone à esquerda.
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: if kind == ToastKind::Running { 14 } else { 8 },
+                        top: 8,
+                        bottom: 8,
+                    })
+                    .shadow(ui.visuals().popup_shadow)
+                    .multiply_with_opacity(appear)
+                    .show(ui, |ui| {
+                        // Linha de altura fixa: ícone, texto e botão centrados
+                        // no mesmo eixo, e não na altura padrão da linha.
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(TOAST_MAX_WIDTH, 24.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_height(24.0);
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if kind == ToastKind::Running {
+                                    ui.add(egui::Spinner::new().size(14.0).color(colors.secondary));
+                                } else {
+                                    toast_glyph(ui, kind, colors);
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        design::text(design::TextRole::Body, text)
+                                            .color(colors.text),
+                                    )
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                                if kind != ToastKind::Running
+                                    && design::small_icon_button(
+                                        ui,
+                                        design::NavIcon::Close,
+                                        s.dismiss,
+                                    )
+                                    .clicked()
+                                {
+                                    closed = true;
+                                }
+                            },
+                        );
+                    });
+            });
+        if closed {
+            self.status = None;
+        }
+    }
+
     /// Barra lateral flutuante: painel arredondado de 216 px com 8 px de recuo.
     fn sidebar(&mut self, ui: &mut egui::Ui, full: egui::Rect) {
         let colors = design::palette(ui.ctx());
@@ -4905,31 +5189,15 @@ impl Store {
                 {
                     self.ask(upgrade);
                 }
-                if self.capabilities.as_ref().is_some_and(|c| c.checkupdates) {
-                    let refresh = design::pill_tone(
-                        ui,
-                        s.check_updates,
-                        !self.running && !self.updates_loading,
-                        design::Tone::Secondary,
-                        0.0,
-                    );
-                    if refresh.on_hover_text(s.check_updates_tooltip).clicked() {
-                        self.refresh_updates();
-                    }
-                } else {
-                    let sync = Operation::SyncRepositories;
-                    if design::pill_tone(
-                        ui,
-                        s.sync_repos,
-                        self.allowed(&sync) && !self.installed_loading && !self.updates_loading,
-                        design::Tone::Secondary,
-                        0.0,
-                    )
-                    .on_hover_text(s.sync_repos_tooltip)
-                    .clicked()
-                    {
-                        self.ask(sync);
-                    }
+                let refresh = design::pill_tone(
+                    ui,
+                    s.check_updates,
+                    !self.running && !self.updates_loading,
+                    design::Tone::Secondary,
+                    0.0,
+                );
+                if refresh.on_hover_text(s.check_updates_tooltip).clicked() {
+                    self.refresh_updates();
                 }
             }
             Tab::Installed => {
@@ -5105,6 +5373,8 @@ fn version_fits(available: f32, action_width: f32, version_width: f32) -> bool {
 enum AppRowKind {
     Installed,
     Update,
+    /// Atualização que o `pacman.conf` ignora: só as versões, sem ação.
+    Ignored,
 }
 
 impl AppRowKind {
@@ -5113,6 +5383,7 @@ impl AppRowKind {
         match self {
             Self::Installed => 0,
             Self::Update => 1,
+            Self::Ignored => 2,
         }
     }
 }
@@ -5375,12 +5646,29 @@ impl Store {
                 Source::Official(repo) => (repo.clone(), false),
                 Source::Local => (s.source_external.to_owned(), false),
             }),
-            AppRowKind::Update => None,
+            AppRowKind::Update | AppRowKind::Ignored => None,
+        };
+        // Sem atualização por pacote nos repositórios oficiais, a linha explica
+        // de onde vem a versão nova em vez de oferecer um botão que não existe.
+        let note = match (&package.source, kind, action.is_some()) {
+            (Source::Official(_), AppRowKind::Update, false) => Some(s.update_system_only),
+            _ => None,
         };
         let tag_width = tag
             .as_ref()
             .map_or(0.0, |(text, _)| design::tag_width(ui, text));
         let action_width = action.as_ref().map_or(0.0, |action| action.width(ui));
+        let note_width = note.map_or(0.0, |note| {
+            ui.painter()
+                .layout_no_wrap(
+                    note.to_owned(),
+                    design::font(design::TextRole::Caption),
+                    colors.tertiary,
+                )
+                .size()
+                .x
+        });
+        let trailing_width = action_width.max(note_width);
         // Em janelas estreitas a versão cede lugar ao nome e à ação; nas
         // atualizações fica antes só a versão nova e, se nem ela couber,
         // nenhuma.
@@ -5388,24 +5676,30 @@ impl Store {
             AppRowKind::Installed => installed
                 .as_ref()
                 .map(|version| single_version_job(version, colors.secondary)),
-            AppRowKind::Update => Some(version_delta(package, &colors)),
+            AppRowKind::Update | AppRowKind::Ignored => Some(version_delta(package, &colors)),
         };
         let job_width = |job: &egui::text::LayoutJob| ui.painter().layout_job(job.clone()).size().x;
         let available = ui.available_width();
         let mut version_width = version_job.as_ref().map_or(0.0, job_width);
-        if kind == AppRowKind::Update && !version_fits(available, action_width, version_width) {
+        if kind != AppRowKind::Installed && !version_fits(available, trailing_width, version_width)
+        {
             let short = single_version_job(&package.version, colors.text);
             version_width = job_width(&short);
             version_job = Some(short);
         }
         let show_version =
-            version_job.is_some() && version_fits(available, action_width, version_width);
+            version_job.is_some() && version_fits(available, trailing_width, version_width);
         let trailing = if show_version {
-            action_width + APP_ROW_GAP + version_width
+            trailing_width + APP_ROW_GAP + version_width
         } else {
-            action_width
+            trailing_width
         };
         let mut clicked_action = false;
+        // Só as atualizações do AUR são escolhidas uma a uma: as oficiais
+        // entram na atualização do sistema e as ignoradas não têm ação.
+        let selectable = kind == AppRowKind::Update && matches!(package.source, Source::Aur);
+        let mut selected = selectable && self.aur_selection.contains(&package.name);
+        let mut clicked_selection = false;
         let (response, ()) = design::clickable_row(
             ui,
             ("app_row", update_key(package), kind.salt()),
@@ -5415,6 +5709,9 @@ impl Store {
             |ui| {
                 if indent > 0.0 {
                     ui.add_space(indent);
+                }
+                if selectable && design::checkbox(ui, &mut selected, &name).changed() {
+                    clicked_selection = true;
                 }
                 design::app_icon_static(ui, package, 36.0);
                 let text_width = (ui.available_width() - trailing - APP_ROW_GAP).max(60.0);
@@ -5472,13 +5769,24 @@ impl Store {
                     if let Some(action) = &action {
                         clicked_action = action.show(ui);
                     }
-                    if !show_version {
-                        return;
-                    }
-                    if let Some(job) = version_job.as_ref() {
+                    if show_version && let Some(job) = version_job.as_ref() {
                         let galley = ui.painter().layout_job(job.clone());
                         let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                         ui.painter().galley(rect.min, galley, colors.text);
+                    }
+                    // Sem cápsula, a legenda fica à esquerda da versão, para a
+                    // coluna de versões terminar sempre na mesma borda.
+                    if action.is_none()
+                        && let Some(note) = note
+                    {
+                        ui.add(
+                            egui::Label::new(
+                                design::text(design::TextRole::Caption, note)
+                                    .color(colors.tertiary),
+                            )
+                            .truncate()
+                            .selectable(false),
+                        );
                     }
                 });
             },
@@ -5490,17 +5798,25 @@ impl Store {
                     RowActionKind::Launch(desktop_file) => self.launch(&desktop_file),
                 }
             }
+        } else if clicked_selection {
+            let name = package.name.clone();
+            self.toggle_aur_selection(&name);
         } else if response.clicked() {
             self.open_package(package.clone());
         }
     }
 
-    /// Cápsula da linha: atualizar quando há versão nova, senão abrir o
-    /// aplicativo instalado, senão remover.
+    /// Cápsula da linha: atualizar quando há versão nova e um comando para ela,
+    /// senão abrir o aplicativo instalado, senão remover.
     fn row_action(&self, package: &Package, kind: AppRowKind) -> Option<RowAction> {
         let s = self.s();
-        if let Some(update) = self.available_update(package).cloned() {
-            let operation = Operation::Update(update);
+        // Nas listas de atualizações a cápsula só existe quando há o que
+        // executar: as oficiais se atualizam com o sistema e as ignoradas não
+        // têm ação nenhuma.
+        if kind != AppRowKind::Installed && !matches!(package.source, Source::Aur) {
+            return None;
+        }
+        if let Some(operation) = self.single_update(package) {
             let enabled = self.allowed(&operation);
             return Some(RowAction {
                 label: s.update,
@@ -5510,14 +5826,7 @@ impl Store {
             });
         }
         if kind == AppRowKind::Update {
-            let operation = Operation::Update(package.clone());
-            let enabled = self.allowed(&operation);
-            return Some(RowAction {
-                label: s.update,
-                button: design::ButtonKind::Secondary,
-                enabled,
-                kind: RowActionKind::Ask(Box::new(operation)),
-            });
+            return None;
         }
         if let Some(desktop_file) = package.desktop_file.clone() {
             return Some(RowAction {
@@ -5557,6 +5866,13 @@ impl Store {
                 official.push(index);
             }
         }
+        let ignored: Vec<usize> = self
+            .ignored_updates
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| package_matches(package, &query))
+            .map(|(index, _)| index)
+            .collect();
         let count = official.len() + aur.len();
         let subtitle = if self.updates_loading {
             s.loading.to_owned()
@@ -5568,7 +5884,6 @@ impl Store {
             format!("{count} {}", s.updates_available_suffix)
         };
         let mut check = false;
-        let mut sync = false;
         let mut update_all = false;
         page_header(ui, s.title_updates, &subtitle, |ui| {
             let upgrade = Operation::Upgrade;
@@ -5579,29 +5894,14 @@ impl Store {
                 )
                 .show(ui)
                 .clicked();
-            let checkupdates = self
-                .capabilities
-                .as_ref()
-                .is_some_and(|capabilities| capabilities.checkupdates);
-            let tooltip = if checkupdates {
-                s.check_updates_tooltip
-            } else {
-                s.sync_repos_tooltip
-            };
             let ready = !self.updates_loading && !self.running;
-            let clicked =
-                design::bordered_icon_button(ui, design::NavIcon::Updates, tooltip).clicked();
-            if checkupdates {
-                check = clicked && ready;
-            } else {
-                sync = clicked && ready && self.allowed(&Operation::SyncRepositories);
-            }
+            check =
+                design::bordered_icon_button(ui, design::NavIcon::Updates, s.check_updates_tooltip)
+                    .clicked()
+                    && ready;
         });
         if check {
             self.refresh_updates();
-        }
-        if sync {
-            self.ask(Operation::SyncRepositories);
         }
         if update_all {
             self.ask(Operation::Upgrade);
@@ -5615,7 +5915,7 @@ impl Store {
             return;
         }
         self.news_notice(ui);
-        if count == 0 {
+        if count == 0 && ignored.is_empty() {
             if filtered {
                 design::empty_state(
                     ui,
@@ -5641,33 +5941,123 @@ impl Store {
             }
             return;
         }
+        // O AUR tem seleção: as linhas ganham caixa de seleção e o grupo, os
+        // controles para atualizar as escolhidas de uma vez.
+        let aur_names: Vec<String> = aur
+            .iter()
+            .map(|&index| self.updates[index].name.clone())
+            .collect();
+        let selected: Vec<Package> = aur_names
+            .iter()
+            .filter(|name| self.aur_selection.contains(*name))
+            .filter_map(|name| {
+                self.updates
+                    .iter()
+                    .find(|package| &package.name == name)
+                    .cloned()
+            })
+            .collect();
+        let all_selected = !aur_names.is_empty() && selected.len() == aur_names.len();
+        let bulk = Operation::UpdateAur(selected.clone());
+        let bulk_enabled = self.allowed(&bulk) && !self.updates_loading;
+        let bulk_label = format!(
+            "{} {}",
+            s.update,
+            self.lang
+                .plural(selected.len(), s.selected_one, s.selected_many)
+        );
+        let toggle_label = if all_selected {
+            s.select_none
+        } else {
+            s.select_all
+        };
+        let mut select_aur = false;
+        let mut update_selected = false;
         egui::ScrollArea::vertical()
             .id_salt("updates_list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut drawn = 0;
-                for (title, list) in [(s.official_repositories, &official), (s.aur_label, &aur)] {
-                    if list.is_empty() {
-                        continue;
-                    }
-                    if drawn > 0 {
-                        ui.add_space(20.0);
-                    }
+                if !official.is_empty() {
                     drawn += 1;
                     design::group_label(
                         ui,
-                        title,
-                        &plural(list.len(), s.package_one, s.package_many),
+                        s.official_repositories,
+                        &plural(official.len(), s.package_one, s.package_many),
                     );
                     design::group(ui, |ui| {
-                        let total = list.len();
-                        for (position, &index) in list.iter().enumerate() {
+                        let total = official.len();
+                        for (position, &index) in official.iter().enumerate() {
                             let package = self.updates[index].clone();
                             self.app_row(
                                 ui,
                                 &package,
                                 position + 1 == total,
                                 AppRowKind::Update,
+                                0.0,
+                            );
+                        }
+                    });
+                }
+                if !aur.is_empty() {
+                    if drawn > 0 {
+                        ui.add_space(20.0);
+                    }
+                    drawn += 1;
+                    design::group_label_with(
+                        ui,
+                        s.aur_label,
+                        &plural(aur.len(), s.package_one, s.package_many),
+                        |ui| {
+                            if !selected.is_empty()
+                                && design::Button::new(&bulk_label)
+                                    .small()
+                                    .kind(design::ButtonKind::Primary)
+                                    .enabled(bulk_enabled)
+                                    .show(ui)
+                                    .clicked()
+                            {
+                                update_selected = true;
+                            }
+                            if design::subtle_button(ui, toggle_label, false).clicked() {
+                                select_aur = true;
+                            }
+                        },
+                    );
+                    design::group(ui, |ui| {
+                        let total = aur.len();
+                        for (position, &index) in aur.iter().enumerate() {
+                            let package = self.updates[index].clone();
+                            self.app_row(
+                                ui,
+                                &package,
+                                position + 1 == total,
+                                AppRowKind::Update,
+                                0.0,
+                            );
+                        }
+                    });
+                }
+                // O que o `pacman.conf` ignora não entra na atualização: fica
+                // num grupo próprio, só com as versões.
+                if !ignored.is_empty() {
+                    if drawn > 0 {
+                        ui.add_space(20.0);
+                    }
+                    design::group_label(
+                        ui,
+                        s.ignored_updates,
+                        &plural(ignored.len(), s.package_one, s.package_many),
+                    );
+                    design::group(ui, |ui| {
+                        let total = ignored.len();
+                        for (position, &index) in ignored.iter().enumerate() {
+                            let package = self.ignored_updates[index].clone();
+                            self.app_row(
+                                ui,
+                                &package,
+                                position + 1 == total,
+                                AppRowKind::Ignored,
                                 0.0,
                             );
                         }
@@ -5681,6 +6071,12 @@ impl Store {
                 }
                 ui.add_space(20.0);
             });
+        if select_aur {
+            self.select_aur_updates(aur_names, !all_selected);
+        }
+        if update_selected {
+            self.ask(bulk);
+        }
     }
 }
 
@@ -5787,20 +6183,24 @@ fn confirmation(operation: &Operation, s: &i18n::Strings) -> Confirmation {
             action: s.install,
             tone: primary,
         },
-        Operation::Update(package) => {
-            let official = matches!(package.source, Source::Official(_));
-            Confirmation {
-                title: format!("{} {}", s.update, package.display_name),
-                body: if official {
-                    s.confirm_update_official_body
-                } else {
-                    s.confirm_update_aur_body
-                },
-                note: official.then_some(s.confirm_partial_upgrade_note),
-                action: s.update,
-                tone: primary,
-            }
-        }
+        Operation::Update(package) => Confirmation {
+            title: format!("{} {}", s.update, package.display_name),
+            body: s.confirm_update_aur_body,
+            note: Some(s.confirm_aur_note),
+            action: s.update,
+            tone: primary,
+        },
+        Operation::UpdateAur(packages) => Confirmation {
+            title: format!(
+                "{} {}",
+                s.update,
+                plural(packages.len(), s.package_one, s.package_many)
+            ),
+            body: s.confirm_update_aur_body,
+            note: Some(s.confirm_aur_note),
+            action: s.update,
+            tone: primary,
+        },
         Operation::Remove(package) | Operation::RemoveRecursive(package) => Confirmation {
             title: format!("{} {}", s.remove, package.display_name),
             body: s.confirm_remove_body,
@@ -5813,13 +6213,6 @@ fn confirmation(operation: &Operation, s: &i18n::Strings) -> Confirmation {
             body: s.confirm_upgrade_body,
             note: None,
             action: s.update_all,
-            tone: primary,
-        },
-        Operation::SyncRepositories => Confirmation {
-            title: s.confirm_sync_title.into(),
-            body: s.confirm_sync_body,
-            note: Some(s.confirm_sync_note),
-            action: s.confirm_sync_action,
             tone: primary,
         },
         Operation::Batch { remove, .. } => Confirmation {
@@ -6944,6 +7337,20 @@ fn fixtures() -> Vec<Package> {
             true,
             false,
         ),
+        (
+            "brave-bin",
+            "Brave",
+            "Navegue com bloqueio de anúncios e rastreadores.",
+            true,
+            true,
+        ),
+        (
+            "onlyoffice-bin",
+            "ONLYOFFICE",
+            "Edite textos, planilhas e apresentações.",
+            true,
+            true,
+        ),
     ]
     .into_iter()
     .map(|(name, display, description, installed, aur)| Package {
@@ -7652,11 +8059,13 @@ fn orphan_remove_command(names: &[String], config: &config::Config) -> String {
         .join(" && ")
 }
 
-/// Linha de ação do cache: título, explicação e a cápsula de limpar.
+/// Linha de ação do cache: título, explicação, o que a limpeza libera e a
+/// cápsula de limpar.
 fn cache_action_row(
     ui: &mut egui::Ui,
     title: &str,
     description: &str,
+    frees: &str,
     enabled: bool,
     clean: &str,
 ) -> bool {
@@ -7669,7 +8078,16 @@ fn cache_action_row(
             .size()
             .x
             + 24.0;
-        let text_width = (row.available_width() - button_width - 8.0).max(160.0);
+        let frees_width = row
+            .painter()
+            .layout_no_wrap(
+                frees.to_owned(),
+                design::font(design::TextRole::Caption),
+                colors.secondary,
+            )
+            .size()
+            .x;
+        let text_width = (row.available_width() - button_width - frees_width - 16.0).max(160.0);
         let title_height = row
             .painter()
             .layout_no_wrap(
@@ -7713,6 +8131,10 @@ fn cache_action_row(
                 .enabled(enabled)
                 .show(row)
                 .clicked();
+            row.add(
+                egui::Label::new(RichText::new(frees).size(11.0).color(colors.secondary))
+                    .selectable(false),
+            );
         });
     });
     clicked
@@ -7784,8 +8206,9 @@ fn history_row(
         });
     });
 }
+/// Espaço que as limpezas do cache liberam de fato, não o uso bruto dele.
 fn cache_total(cache: &maintenance::CacheStats) -> u64 {
-    cache.pacman_bytes + cache.aur_bytes
+    cache.reclaimable_bytes()
 }
 /// Decodes a cached PNG screenshot into a texture the package page can draw.
 fn decode_screenshot(
@@ -8251,7 +8674,11 @@ mod tests {
         design::install(&ctx);
         let mut store = demo();
         store.tab = Tab::Installed;
-        let package = store.demo_packages[1].clone();
+        // A cápsula de atualizar só existe no AUR: é o único lugar com uma
+        // atualização por pacote.
+        let mut package = store.demo_packages[5].clone();
+        package.installed_version = Some("0.9".into());
+        package.desktop_file = Some("spotify.desktop".into());
         store.updates = vec![package.clone()];
         store.reindex_updates();
         let frame = |store: &mut Store, events: Vec<egui::Event>| -> egui::Rect {
@@ -8354,19 +8781,40 @@ mod tests {
     }
 
     /// A cápsula prefere a atualização, depois abrir o aplicativo e só então
-    /// remover, que é a única ação destrutiva.
+    /// remover, que é a única ação destrutiva. Nos repositórios oficiais não há
+    /// atualização por pacote, então a cápsula cai para a ação seguinte.
     #[test]
     fn installed_row_actions_prefer_update_then_open_then_remove() {
         let mut store = demo();
-        store.updates = vec![store.demo_packages[1].clone()];
+        let mut aur = store.demo_packages[5].clone();
+        aur.installed_version = Some("0.9".into());
+        store.updates = vec![aur.clone()];
         store.reindex_updates();
-        let updated = store.row_action(&store.demo_packages[1], AppRowKind::Installed);
+        let updated = store.row_action(&aur, AppRowKind::Installed);
         let updated = updated.expect("every row has an action");
         assert!(matches!(
             updated.kind,
             RowActionKind::Ask(operation) if matches!(*operation, Operation::Update(_))
         ));
         assert!(updated.button == design::ButtonKind::Secondary);
+
+        store.updates = vec![store.demo_packages[1].clone()];
+        store.reindex_updates();
+        let official = store.row_action(&store.demo_packages[1], AppRowKind::Installed);
+        let official = official.expect("an installed app still has an action");
+        assert!(
+            !matches!(
+                official.kind,
+                RowActionKind::Ask(ref operation) if matches!(**operation, Operation::Update(_))
+            ),
+            "official packages update with the system"
+        );
+        assert!(
+            store
+                .row_action(&store.demo_packages[1], AppRowKind::Update)
+                .is_none(),
+            "the update row explains instead of offering a button"
+        );
 
         let mut installed = store.demo_packages[7].clone();
         assert!(installed.installed_version.is_some());
@@ -8855,13 +9303,89 @@ mod tests {
         assert_eq!(store.tab, Tab::News);
         // Ctrl+R recarrega a página atual; na prévia isso não chama o backend.
         press(&mut store, &mut frame, egui::Key::R);
-        assert_eq!(store.status, store.s().status_demo_noop);
+        assert_eq!(store.toast_text(), Some(store.s().status_demo_noop));
         // Ctrl+, abre o popover de ajustes.
         store.tab = Tab::Explore;
         press(&mut store, &mut frame, egui::Key::Comma);
         // A primeira passagem só mede o popover; o conteúdo aparece no frame seguinte.
         let texts = press(&mut store, &mut frame, egui::Key::Tab);
         assert!(shows(&texts, "Terminal"), "the settings popover is open");
+    }
+
+    /// O aviso de status fica sobre o rodapé da coluna de conteúdo, some
+    /// sozinho depois de 4 s e só a falha espera o usuário fechá-lo.
+    #[test]
+    fn status_toast_floats_over_the_content_column_and_outlives_only_errors() {
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::PtBr;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut render = |store: &mut Store, time: f64| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| store.ui(ui, &mut frame),
+            );
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                let mut positions = Vec::new();
+                text_positions(&clipped.shape, &mut positions);
+                texts.extend(positions);
+            }
+            texts
+        };
+        let toast_rect = |texts: &[(String, egui::Rect)], text: &str| -> Option<egui::Rect> {
+            texts
+                .iter()
+                .find(|(drawn, _)| drawn == text)
+                .map(|(_, rect)| *rect)
+        };
+        store.open_demo_toast("done");
+        // A primeira passagem só mede a área, como nos popovers.
+        render(&mut store, 1.0);
+        let texts = render(&mut store, 1.2);
+        let done = toast_rect(&texts, "Concluído").expect("the toast text is drawn");
+        let content = (264.0 + 1100.0 - 32.0) * 0.5;
+        assert!(
+            (done.center().x - content).abs() < 60.0,
+            "the toast sits over the content column, not the sidebar: {:?}",
+            done
+        );
+        assert!(
+            done.top() > 760.0 - 24.0 - 44.0,
+            "the toast hugs the bottom of the window: {done:?}"
+        );
+        assert!(
+            toast_rect(&render(&mut store, 4.5), "Concluído").is_some(),
+            "the success toast stays for four seconds"
+        );
+        assert!(
+            toast_rect(&render(&mut store, 5.5), "Concluído").is_none(),
+            "the success toast dismisses itself"
+        );
+        store.open_demo_toast("failed");
+        assert!(
+            toast_rect(&render(&mut store, 6.0), "Falhou").is_some(),
+            "a failure waits until the user closes it"
+        );
+        assert!(
+            toast_rect(&render(&mut store, 40.0), "Falhou").is_some(),
+            "a failure outlives the four seconds of the other toasts"
+        );
+        store.open_demo_toast("running");
+        assert!(
+            toast_rect(&render(&mut store, 60.0), "Executando no terminal").is_some(),
+            "a running operation keeps its toast"
+        );
     }
 
     #[test]
@@ -9033,31 +9557,52 @@ mod tests {
     #[test]
     fn demo_update_never_dispatches_backend() {
         let mut store = demo();
-        let package = store.demo_packages[0].clone();
+        let mut package = store.demo_packages[5].clone();
+        package.installed_version = Some("0.9".into());
+        store.updates = vec![package.clone()];
+        store.reindex_updates();
         store.execute(Operation::Update(package));
         assert!(!store.running);
         assert!(store.receiver.try_recv().is_err());
-        assert_eq!(store.status, store.s().status_demo_noop);
+        assert_eq!(store.toast_text(), Some(store.s().status_demo_noop));
     }
+    /// Atualizar um único pacote só é oferecido para o AUR: nos repositórios
+    /// oficiais a atualização é a do sistema.
     #[test]
-    fn repository_sync_respects_capabilities_and_demo_mode() {
+    fn single_updates_follow_the_source_and_the_capabilities() {
         let mut store = demo();
-        let op = Operation::SyncRepositories;
+        let mut aur = store.demo_packages[5].clone();
+        aur.installed_version = Some("0.9".into());
+        let update = Operation::Update(aur.clone());
+        assert!(store.allowed(&update));
         store.capabilities.as_mut().unwrap().yay = false;
-        assert!(store.allowed(&op));
+        store.capabilities.as_mut().unwrap().paru = false;
+        assert!(!store.allowed(&update), "the AUR needs a helper");
+        store.capabilities = Some(demo_capabilities());
+        store.capabilities.as_mut().unwrap().aur_helpers.clear();
+
+        let mut official = store.demo_packages[0].clone();
+        official.installed_version = Some("1.0.1".into());
+        assert!(!store.allowed(&Operation::Update(official)));
+        assert!(
+            store.single_update(&store.demo_packages[0]).is_none(),
+            "an official package has no update of its own"
+        );
+        assert!(store.allowed(&Operation::Upgrade));
+
         store.running = true;
-        assert!(!store.allowed(&op));
+        assert!(!store.allowed(&update));
         store.running = false;
         store.capabilities.as_mut().unwrap().terminal = false;
-        assert!(!store.allowed(&op));
+        assert!(!store.allowed(&update));
         store.capabilities.as_mut().unwrap().terminal = true;
         store.capabilities.as_mut().unwrap().pacman = false;
-        assert!(!store.allowed(&op));
+        assert!(!store.allowed(&Operation::Upgrade));
         store.capabilities.as_mut().unwrap().pacman = true;
-        store.execute(op);
+        store.execute(update);
         assert!(!store.running);
         assert!(store.receiver.try_recv().is_err());
-        assert_eq!(store.status, store.s().status_demo_noop);
+        assert_eq!(store.toast_text(), Some(store.s().status_demo_noop));
     }
     fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
         match shape {
@@ -9386,6 +9931,289 @@ mod tests {
         assert!(store.unread_news().is_empty());
         let texts = render(&ctx, |ui| store.news_notice(ui));
         assert!(texts.is_empty(), "the notice is gone: {texts:?}");
+    }
+    /// A página de atualizações não oferece atualização por pacote nos
+    /// repositórios oficiais: a linha explica de onde vem a versão nova, e o que
+    /// o `pacman.conf` ignora fica num grupo do rodapé, fora da contagem.
+    #[test]
+    fn updates_page_explains_official_rows_and_lists_ignored_ones() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        let mut official = store.demo_packages[1].clone();
+        official.installed_version = Some("1.0.1".into());
+        let mut aur = store.demo_packages[5].clone();
+        aur.installed_version = Some("0.9".into());
+        let mut ignored = store.demo_packages[0].clone();
+        ignored.installed_version = Some("1.0.1".into());
+        store.updates = vec![official, aur];
+        store.ignored_updates = vec![ignored];
+        store.reindex_updates();
+        let texts = render(&ctx, |ui| store.updates_page(ui));
+        assert!(
+            shows(&texts, "Updated with the system upgrade"),
+            "the official row explains instead of offering a button: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "Ignored in pacman.conf"),
+            "ignored updates have their own group: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "2 updates available"),
+            "ignored updates stay out of the count: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "1 package"),
+            "the ignored group counts its own rows: {texts:?}"
+        );
+    }
+    /// Três atualizações do AUR na lista, com a primeira e a última escolhidas.
+    fn aur_updates(store: &Store) -> Vec<Package> {
+        ["spotify", "brave-bin", "onlyoffice-bin"]
+            .iter()
+            .map(|name| {
+                let mut package = store
+                    .demo_packages
+                    .iter()
+                    .find(|package| package.name == *name)
+                    .expect("the fixture exists")
+                    .clone();
+                package.installed_version = Some("0.9".into());
+                package
+            })
+            .collect()
+    }
+    /// A seleção só existe no AUR e o cabeçalho do grupo mostra o atalho e a
+    /// atualização das escolhidas, com a contagem no plural.
+    #[test]
+    fn updates_page_selects_aur_rows_and_offers_the_bulk_update() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        let mut official = store.demo_packages[1].clone();
+        official.installed_version = Some("1.0.1".into());
+        let aur = aur_updates(&store);
+        store.updates = vec![official];
+        store.updates.extend(aur.clone());
+        store.reindex_updates();
+        let names: Vec<String> = store
+            .updates
+            .iter()
+            .filter(|package| matches!(package.source, Source::Aur))
+            .map(|package| package.name.clone())
+            .collect();
+        assert_eq!(names.len(), 3);
+
+        let texts = render(&ctx, |ui| store.updates_page(ui));
+        assert!(shows(&texts, "Select all"), "{texts:?}");
+        assert!(
+            !shows(&texts, "selected"),
+            "the bulk action waits for a selection: {texts:?}"
+        );
+
+        store.aur_selection = names[..2].iter().cloned().collect();
+        let texts = render(&ctx, |ui| store.updates_page(ui));
+        assert!(shows(&texts, "Update 2 selected"), "{texts:?}");
+        assert!(shows(&texts, "Select all"), "not everything is marked yet");
+        assert!(!shows(&texts, "Clear"), "{texts:?}");
+
+        store.aur_selection = names.iter().cloned().collect();
+        let texts = render(&ctx, |ui| store.updates_page(ui));
+        assert!(shows(&texts, "Clear"), "everything is marked: {texts:?}");
+        assert!(shows(&texts, "Update 3 selected"), "{texts:?}");
+        assert_eq!(
+            confirmation(&Operation::UpdateAur(aur), &i18n::EN).title,
+            "Update 3 packages"
+        );
+    }
+    /// O atalho do cabeçalho marca todas as atualizações do AUR visíveis e, com
+    /// tudo marcado, limpa a seleção.
+    #[test]
+    fn updates_header_selects_every_aur_row_and_then_clears_it() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        let aur = aur_updates(&store);
+        store.updates = aur;
+        store.reindex_updates();
+        let click = |store: &mut Store, needle: &str| {
+            let (_, positions) = render_positions(&ctx, vec![], |ui| store.updates_page(ui));
+            let target = text_center(&positions, needle);
+            for pressed in [true, false] {
+                render_positions(
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(target),
+                        egui::Event::PointerButton {
+                            pos: target,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    |ui| store.updates_page(ui),
+                );
+            }
+        };
+        click(&mut store, "Select all");
+        assert_eq!(store.aur_selection.len(), 3, "every AUR row is marked");
+        let texts = render(&ctx, |ui| store.updates_page(ui));
+        assert!(shows(&texts, "Update 3 selected"), "{texts:?}");
+        click(&mut store, "Clear");
+        assert!(store.aur_selection.is_empty());
+    }
+    /// A caixa de seleção fica no começo da linha do AUR: clicar nela marca a
+    /// atualização, sem abrir a página do pacote.
+    #[test]
+    fn aur_update_rows_toggle_the_selection_from_the_leading_checkbox() {
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        let aur = aur_updates(&store);
+        store.updates = aur;
+        store.reindex_updates();
+        let package = store.updates[0].clone();
+        let frame = |store: &mut Store,
+                     package: &Package,
+                     events: Vec<egui::Event>|
+         -> egui::Rect {
+            let mut row = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(
+                        egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(700.0, 60.0)),
+                    ));
+                    store.app_row(&mut child, package, true, AppRowKind::Update, 0.0);
+                    row = child.min_rect();
+                },
+            );
+            output.textures_delta.clear();
+            row
+        };
+        let row = frame(&mut store, &package, vec![]);
+        let click = |store: &mut Store, package: &Package, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(
+                    store,
+                    package,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        // A caixa de 18 px fica no recuo de 14 px da linha.
+        click(
+            &mut store,
+            &package,
+            row.left_center() + egui::vec2(23.0, 0.0),
+        );
+        assert!(store.aur_selection.contains(&package.name));
+        assert!(store.selected.is_none(), "the checkbox just selects");
+        click(
+            &mut store,
+            &package,
+            row.left_center() + egui::vec2(23.0, 0.0),
+        );
+        assert!(!store.aur_selection.contains(&package.name));
+        click(
+            &mut store,
+            &package,
+            row.left_center() + egui::vec2(200.0, 0.0),
+        );
+        assert_eq!(
+            store
+                .selected
+                .as_ref()
+                .map(|selected| selected.name.clone()),
+            Some(package.name.clone()),
+            "the rest of the row still opens the app page"
+        );
+        // A linha de um repositório oficial não tem caixa de seleção.
+        let mut official = store.demo_packages[1].clone();
+        official.installed_version = Some("1.0.1".into());
+        store.updates.push(official.clone());
+        store.reindex_updates();
+        store.selected = None;
+        let row = frame(&mut store, &official, vec![]);
+        click(
+            &mut store,
+            &official,
+            row.left_center() + egui::vec2(23.0, 0.0),
+        );
+        assert!(
+            store.aur_selection.is_empty(),
+            "official rows are never selected"
+        );
+        assert_eq!(
+            store
+                .selected
+                .as_ref()
+                .map(|selected| selected.name.clone()),
+            Some(official.name.clone()),
+            "without a checkbox the leading edge opens the page"
+        );
+    }
+    /// A seleção guarda nomes: o que sai da lista sai dela, e a atualização em
+    /// lote limpa a seleção quando termina bem.
+    #[test]
+    fn aur_selection_is_pruned_with_the_list_and_cleared_after_the_run() {
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.tab = Tab::Updates;
+        let mut updates = aur_updates(&store);
+        let removed = updates.pop().expect("three updates");
+        store.updates = updates.clone();
+        store.reindex_updates();
+        let names: Vec<String> = updates.iter().map(|p| p.name.clone()).collect();
+        store.select_aur_updates(names.clone(), true);
+        store.toggle_aur_selection(&removed.name);
+        assert_eq!(store.aur_selection.len(), 3);
+        assert!(store.allowed(&Operation::UpdateAur(updates.clone())));
+
+        // O pacote deixou de ser atualização do AUR: sai da seleção.
+        store.updates = vec![updates[0].clone()];
+        store.reindex_updates();
+        assert_eq!(
+            store.aur_selection,
+            HashSet::from([updates[0].name.clone()])
+        );
+
+        // A operação em lote recusa lista vazia e não roda sem auxiliar do AUR.
+        assert!(!store.allowed(&Operation::UpdateAur(Vec::new())));
+        store.capabilities.as_mut().unwrap().yay = false;
+        store.capabilities.as_mut().unwrap().paru = false;
+        assert!(!store.allowed(&Operation::UpdateAur(updates[..1].to_vec())));
+
+        // Um erro mantém a seleção, para o usuário tentar de novo.
+        store.capabilities = Some(demo_capabilities());
+        store.pending_aur_updates = true;
+        let _ = store.sender.send(Message::Operation(Err("falhou".into())));
+        store.receive();
+        assert_eq!(store.aur_selection.len(), 1);
+
+        store.pending_aur_updates = true;
+        let _ = store.sender.send(Message::Operation(Ok(())));
+        store.receive();
+        assert!(store.aur_selection.is_empty(), "a good run clears it");
     }
     #[test]
     fn news_page_shows_the_list_and_the_selected_article_side_by_side() {
@@ -9801,6 +10629,47 @@ mod tests {
         );
         assert!(shows(&texts, store.s().confirm_upgrade_title), "{texts:?}");
     }
+    /// O plano da limpeza do cache tem duas etapas, e a confirmação mostra as
+    /// duas: primeiro os diretórios de download interrompido, depois o pacman.
+    #[test]
+    fn cache_clean_confirmation_lists_every_command() {
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        design::install(&ctx);
+        let mut store = demo();
+        store.lang = Lang::En;
+        store.ask(Operation::CleanCache(CacheTarget::PacmanUnused));
+        let mut frame = eframe::Frame::_new_kittest();
+        let render = |store: &mut Store, frame: &mut eframe::Frame| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 760.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| store.ui(ui, frame),
+            );
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+        // A primeira passagem só mede a folha; o conteúdo aparece no frame seguinte.
+        render(&mut store, &mut frame);
+        let texts = render(&mut store, &mut frame);
+        assert!(
+            shows(&texts, "sudo find /var/cache/pacman/pkg"),
+            "the leftover download directories come first: {texts:?}"
+        );
+        assert!(
+            shows(&texts, "sudo pacman -Sc"),
+            "the cache clean is the second step: {texts:?}"
+        );
+    }
     #[test]
     fn configuration_keeps_at_most_two_hundred_read_news_links() {
         let mut store = demo();
@@ -10198,7 +11067,7 @@ mod tests {
         store.maintenance = Some(report);
         let warnings_title = store.s().maint_warnings_title;
         let cache_title = store.s().maint_cache_title;
-        let cache_empty = store.s().maint_cache_empty;
+        let cache_empty = store.s().maint_reclaim_clean;
         let mut time = 0.0;
         let texts = maintenance_texts(&ctx, &mut store, &mut time);
         assert!(shows(&texts, warnings_title), "{texts:?}");
@@ -10218,6 +11087,14 @@ mod tests {
         let texts = located_texts(&maintenance_frame(&ctx, &mut store, time, vec![]));
         assert!(shows(&texts, "Remover versões antigas"), "{texts:?}");
         assert!(shows(&texts, "Limpar"), "{texts:?}");
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == cache_empty)
+                .count(),
+            4,
+            "the header and the three actions say there is nothing to free: {texts:?}"
+        );
     }
 
     #[test]
@@ -10542,7 +11419,7 @@ mod tests {
         assert!(shows(&texts, "2"), "the count reports the queue");
         let operation = store.queue_operation();
         store.execute(operation);
-        assert_eq!(store.status, store.s().status_demo_noop);
+        assert_eq!(store.toast_text(), Some(store.s().status_demo_noop));
         assert_eq!(store.queue_len(), 0, "the demo clears the queue");
     }
     #[test]
@@ -10764,7 +11641,7 @@ mod tests {
             assert!(shows(&texts, expected), "missing {expected}: {texts:?}");
         }
         store.launch(package.desktop_file.as_deref().unwrap());
-        assert_eq!(store.status, store.s().status_demo_noop);
+        assert_eq!(store.toast_text(), Some(store.s().status_demo_noop));
         assert!(store.error.is_none());
     }
     /// A ação principal é atualizar quando há versão nova e remover quando é a
@@ -11083,10 +11960,10 @@ mod tests {
         let mut store = demo();
         assert!(store.capabilities.as_ref().unwrap().checkupdates);
         store.refresh_updates();
-        assert_eq!(store.status, store.s().status_demo_noop);
+        assert_eq!(store.toast_text(), Some(store.s().status_demo_noop));
         assert!(store.receiver.try_recv().is_err());
         assert!(!store.updates_loading);
-        assert!(store.allowed(&Operation::SyncRepositories));
+        assert!(store.allowed(&Operation::Upgrade));
     }
 
     #[test]

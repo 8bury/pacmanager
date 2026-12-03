@@ -38,7 +38,9 @@ A busca ordena os resultados por relevância. O nome exato do pacote aparece pri
 
 A lista de atualizações oficiais é consultada com `checkupdates` quando ele está instalado. A ferramenta vem do pacote `pacman-contrib` e usa um diretório temporário próprio, então a lista pode ser consultada sem sudo e sem sincronizar as bases locais do pacman. Quando o comando não está disponível, a consulta recorre a `pacman -Qu` sobre as bases locais. As atualizações do AUR vêm de `yay -Qua` ou `paru -Qua`, conforme o auxiliar escolhido nos Ajustes.
 
-Atualizar repositórios abre um terminal e executa `sudo pacman -Sy`, forçando a sincronização das bases locais; após o sucesso, a lista é recarregada automaticamente. Atualizar tudo executa a atualização completa do sistema e, quando há um auxiliar do AUR instalado, completa com as atualizações da comunidade.
+O PacManager não sincroniza as bases locais: a lista de atualizações vem do `checkupdates` ou, sem ele, de `pacman -Qu`, e Verificar atualizações consulta de novo sem sudo. Atualizar tudo executa a atualização completa do sistema e, quando há um auxiliar do AUR instalado, completa com as atualizações da comunidade. Pacotes protegidos por `IgnorePkg` ou `IgnoreGroup` no `pacman.conf` aparecem num grupo próprio, no fim da lista, porque a atualização do sistema os ignora e eles não entram na contagem.
+
+No grupo AUR, cada linha começa com uma caixa de seleção. Com pelo menos uma marcada, o cabeçalho do grupo oferece Atualizar N selecionados, que roda as escolhidas numa única transação do auxiliar; Selecionar todos marca todas as linhas do grupo e vira Limpar quando já estão todas marcadas. A atualização por linha continua ali para um pacote só. As linhas dos repositórios oficiais e as ignoradas no `pacman.conf` não têm seleção: as primeiras se atualizam com Atualizar tudo.
 
 A aba Notícias mostra até 10 itens do [feed oficial](https://archlinux.org/feeds/news/), do mais recente ao mais antigo. A página se divide entre a lista e a leitura: clique em um item, ou use Enter e Espaço pelo teclado, para abrir ao lado o texto completo publicado no feed, com parágrafos, listas, trechos de código e links. Em janelas estreitas a leitura ocupa a página inteira. Um parágrafo que contém só um comando vira um bloco com o botão Copiar. Abrir no archlinux.org leva à página original no navegador. A busca da barra lateral filtra as notícias pelo título e pelo texto.
 
@@ -76,14 +78,14 @@ A confirmação de remoção permite marcar a remoção limpa, que executa `sudo
 
 A fila reúne várias operações e executa todas em uma única janela de terminal, sem abrir uma sessão nova para cada ação. Use Adicionar à fila nas ações de cada pacote; o botão Fila aparece no rodapé da barra lateral e abre a janela Revisar a fila, com Executar fila e com a opção de remover itens um a um. As instalações oficiais rodam com `sudo pacman -Syu repositório/pacote`, as do AUR com o auxiliar escolhido e as remoções com `sudo pacman -R` ou `sudo pacman -Rs`. Remover da fila ou Limpar fila desfaz a seleção sem tocar no sistema.
 
-Atualizações individuais dos repositórios usam `pacman -S --needed repositório/pacote`, sem sincronizar as bases e sem atualizar todos os pacotes. Dependências necessárias também podem mudar. A confirmação explica que atualizações parciais podem causar incompatibilidades; o Arch recomenda a atualização completa do sistema. [Orientação do Arch](https://wiki.archlinux.org/title/System_maintenance#Partial_upgrades_are_unsupported).
+Atualização de um único pacote só existe para o AUR, com `yay -S --aur --needed` ou o equivalente do `paru`. Pacotes dos repositórios oficiais não têm esse botão em lugar nenhum: `pacman -S repositório/pacote` sobre as bases locais seria uma atualização parcial, que o Arch não suporta. As linhas desses pacotes dizem que eles são atualizados com a atualização do sistema, e a página do aplicativo oferece Atualizar o sistema no lugar do botão de atualizar. [Orientação do Arch](https://wiki.archlinux.org/title/System_maintenance#Partial_upgrades_are_unsupported).
 
 ## Manutenção
 
 A aba reúne quatro verificações, carregadas em paralelo. Cada uma é uma seção recolhível: o cabeçalho resume o resultado (quantos pacotes órfãos e quanto ocupam, o tamanho do cache, quantos arquivos `.pacnew` e a data da última mudança) e mostra um ponto laranja quando algo pede atenção ou uma marca verde quando não há nada a fazer. Clique no cabeçalho, ou use Tab e Enter, para abrir ou fechar a seção. As seções abertas ficam salvas em `config.json`; na primeira vez, todas começam fechadas. Acima das seções, o cartão Espaço recuperável soma cache do pacman, cache do AUR e órfãos, com uma barra proporcional ao que cada um representa; quando não há nada para liberar, ele mostra a marca verde.
 
 - Pacotes órfãos: dependências que nenhum pacote instalado usa, listadas a partir de `pacman -Qdtq`. Remover órfãos executa `sudo pacman -Rns` com os nomes encontrados.
-- Cache de pacotes: uso de `/var/cache/pacman/pkg` e dos clones do AUR em `~/.cache/yay` e `~/.cache/paru/clone`. Remover versões antigas executa `sudo paccache -r`, que mantém as três versões mais recentes de cada pacote e exige `pacman-contrib`. Remover pacotes não instalados executa `sudo pacman -Sc`. Limpar cache do AUR executa `-Sc` no auxiliar escolhido.
+- Cache de pacotes: uso de `/var/cache/pacman/pkg` e dos clones do AUR em `~/.cache/yay` e `~/.cache/paru/clone`. Remover versões antigas executa `sudo paccache -r`, que mantém as três versões mais recentes de cada pacote e exige `pacman-contrib`. Remover pacotes não instalados apaga antes os diretórios `download-*` vazios que um download interrompido deixa no cache, com mais de uma hora, e executa `sudo pacman -Sc`. Limpar cache do AUR executa `-Sc` no auxiliar escolhido.
 - Arquivos `.pacnew` e `.pacsave`: listados por `pacdiff -o` quando `pacdiff` está disponível e, sem ele, por uma varredura de `/etc` até cinco níveis. A revisão é manual: compare com o arquivo original e combine as mudanças. Cada arquivo tem um botão para copiar o caminho, e o comando `sudo pacdiff` pode ser copiado do rodapé da seção.
 - Histórico de transações: as últimas 512 KB de `/var/log/pacman.log`, com até 200 entradas agrupadas por data e marcadas como instalação, atualização ou remoção. O seletor no topo filtra por tipo, a busca da barra lateral filtra por pacote, e Mostrar mais revela as entradas além das 30 primeiras.
 
@@ -112,7 +114,7 @@ Linux com pacman, um terminal compatível e sudo configurado para operações of
 
 O AUR exige `yay` ou `paru`. O `pacman-contrib` é opcional e fornece `checkupdates`, usado na lista de atualizações sem sudo, `paccache`, usado na limpeza do cache, e `pacdiff`, usado para localizar arquivos `.pacnew` e `.pacsave`. Links do AUR e das notícias usam `xdg-open`, do pacote `xdg-utils`.
 
-Atualizações individuais dos repositórios usam as bases locais. Após sincronizar os repositórios, prefira Atualizar tudo antes de atualizar pacotes individuais para evitar atualizações parciais. Na aba Instalados, Recarregar consulta novamente as bases locais.
+Pacotes dos repositórios oficiais se atualizam com Atualizar tudo, junto com o sistema; a atualização por pacote é só do AUR. Na aba Instalados, Recarregar consulta novamente os pacotes instalados.
 
 Os ícones vêm das entradas de desktop e dos temas locais, incluindo arquivos PNG e SVG. Aplicativos sem ícone disponível recebem um símbolo genérico. Nenhum ícone é baixado da internet.
 
@@ -129,7 +131,7 @@ target/debug/pacmanager --check
 
 O backend e os modelos ficam em `src/backend.rs` e `src/model.rs`. A interface fica em `src/app.rs`. As preferências, os textos e a aba Manutenção ficam em `src/config.rs`, `src/i18n.rs` e `src/maintenance.rs`; as notícias do Arch ficam em `src/news.rs` e a ordenação da busca em `src/search.rs`. Os testes usam dados controlados e não instalam, removem ou atualizam pacotes reais.
 
-A prévia usa `--demo` e aceita `--demo-tab ABA`, `--demo-app NOME`, `--demo-search TEXTO`, `--demo-expand IDS`, `--demo-confirm` e `--demo-settings`, que abre o popover de Ajustes para conferir o layout. Todos exigem `--demo` e nenhum deles consulta ou altera pacotes.
+A prévia usa `--demo` e aceita `--demo-tab ABA`, `--demo-app NOME`, `--demo-search TEXTO`, `--demo-expand IDS`, `--demo-confirm`, `--demo-select`, `--demo-settings`, que abre o popover de Ajustes para conferir o layout, e `--demo-toast ESTADO`, que mostra o aviso de status em `running`, `done` ou `failed`. Todos exigem `--demo` e nenhum deles consulta ou altera pacotes.
 
 `--check` consulta o sistema real sem executar transações, informando `pacman`, `yay`, `paru`, `checkupdates`, `paccache`, o terminal escolhido, os terminais encontrados e o catálogo. A busca no AUR tem limite de 20 segundos, as consultas a processos têm limite de 30 segundos e o feed de notícias tem limite de 15 segundos. Se a comunidade estiver indisponível, a interface mantém os resultados dos repositórios configurados e exibe o erro.
 
